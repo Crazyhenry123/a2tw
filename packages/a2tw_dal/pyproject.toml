@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "a2tw-dal"
+version = "0.1.0"
+description = "Agent2TheWorld Unified Data Access Layer"
+requires-python = ">=3.12"
+dependencies = [
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.29",
+    "redis>=5.0",
+    "aioboto3>=13.0",
+    "pydantic>=2.0",
+    "pydantic-settings>=2.0",
+]

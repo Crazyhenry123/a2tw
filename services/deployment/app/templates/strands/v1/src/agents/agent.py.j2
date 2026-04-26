@@ -1,0 +1,28 @@
+"""Agent module for `{{ agent.name | escape_triple_quotes }}` ({{ agent.role | escape_triple_quotes }}).
+
+Auto-generated from ProposalV2 AgentBinding.
+Skills: {{ agent.skills | length }} | MCPs: {{ agent.mcp_servers | length }} | Guardrails: {{ agent.guardrails | length }}
+"""
+from strands import Agent
+from strands.models import BedrockModel
+
+SYSTEM_PROMPT = """{{ agent.system_prompt | escape_triple_quotes }}"""
+MODEL_ID = {{ agent.model_id | pystr }}
+REGION = {{ region | pystr }}
+ROLE = {{ agent.role | pystr }}
+SKILLS = {{ agent.skills | list | tojson }}
+MCP_SERVERS = {{ agent.mcp_servers | list | tojson }}
+GUARDRAIL_IDS = {{ agent.guardrails | list | tojson }}
+# Gateway-target allowlist: deterministic target names the package
+# builder derived from authorized skills + MCPs. entry_point.py uses
+# this to filter gateway tools at cold start.
+GATEWAY_ALLOWLIST = {{ agent.gateway_allowlist | list | tojson }}
+
+
+def build_agent(tools=None) -> Agent:
+    model = BedrockModel(model_id=MODEL_ID, region_name=REGION)
+    return Agent(
+        model=model,
+        system_prompt=SYSTEM_PROMPT,
+        tools=tools or [],
+    )

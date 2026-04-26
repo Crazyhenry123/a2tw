@@ -1,0 +1,2058 @@
+openapi: "3.1.0"
+info:
+  title: Agent2TheWorld Core Domain Service
+  version: "1.0.0"
+  description: |
+    Combined API surface for the four core domain services:
+    Agent Management, Skill Registry, MOB Orchestration, and Workspace.
+    These are deployed as a single service boundary for the launch milestone.
+
+servers:
+  - url: /api/v1
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ============================================================
+  #  AGENTS  (from Agent Management Service)
+  # ============================================================
+  /agents:
+    get:
+      operationId: listAgents
+      summary: List user's agents (filterable)
+      tags: [Agents]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [draft, ready, running, error, disabled]
+        - name: roleType
+          in: query
+          schema:
+            type: string
+            enum: [data_analyst, software_engineer, test_engineer, business_analyst, custom]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Agent list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Agent"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createAgent
+      summary: Create agent
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentCreate"
+      responses:
+        "201":
+          description: Agent created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /agents/{agentId}:
+    get:
+      operationId: getAgent
+      summary: Get agent detail
+      tags: [Agents]
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "200":
+          description: Agent detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: updateAgent
+      summary: Update agent
+      tags: [Agents]
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentUpdate"
+      responses:
+        "200":
+          description: Agent updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteAgent
+      summary: Delete agent
+      tags: [Agents]
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "204":
+          description: Agent deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Agent is in use by a MOB
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /agents/{agentId}/duplicate:
+    post:
+      operationId: duplicateAgent
+      summary: Duplicate agent
+      tags: [Agents]
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "201":
+          description: Duplicated agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agentId}/skills:
+    put:
+      operationId: setAgentSkills
+      summary: Set agent's skill list
+      tags: [Agents]
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [skillIds]
+              properties:
+                skillIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        "200":
+          description: Skills updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agentId}/skills/compatibility:
+    get:
+      operationId: checkSkillCompatibility
+      summary: Check skill compatibility for agent
+      tags: [Agents]
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "200":
+          description: Compatibility report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  compatible:
+                    type: boolean
+                  issues:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        skillId:
+                          type: string
+                          format: uuid
+                        skillName:
+                          type: string
+                        issue:
+                          type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agentId}/harness:
+    put:
+      operationId: updateAgentHarness
+      summary: Update harness config
+      tags: [Agents]
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentHarness"
+      responses:
+        "200":
+          description: Harness updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentHarness"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agent-templates:
+    get:
+      operationId: listAgentTemplates
+      summary: List predefined agent templates
+      tags: [Agents]
+      responses:
+        "200":
+          description: Template list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AgentTemplate"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ============================================================
+  #  SKILLS  (from Skill Registry Service)
+  # ============================================================
+  /skills:
+    get:
+      operationId: listSkills
+      summary: List/search skills (marketplace)
+      tags: [Skills]
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: category
+          in: query
+          schema:
+            type: string
+        - name: source
+          in: query
+          schema:
+            type: string
+            enum: [system, organization, user]
+        - name: skillType
+          in: query
+          schema:
+            type: string
+            enum: [tool_invocation, knowledge_retrieval, code_execution, composite]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Skill list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Skill"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createSkill
+      summary: Create custom skill (status=draft)
+      tags: [Skills]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillCreate"
+      responses:
+        "201":
+          description: Skill created in draft
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /skills/{skillId}:
+    get:
+      operationId: getSkill
+      summary: Get skill detail
+      tags: [Skills]
+      parameters:
+        - $ref: "#/components/parameters/SkillId"
+      responses:
+        "200":
+          description: Skill detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: updateSkill
+      summary: Update draft skill
+      tags: [Skills]
+      parameters:
+        - $ref: "#/components/parameters/SkillId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillUpdate"
+      responses:
+        "200":
+          description: Skill updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /skills/{skillId}/versions:
+    get:
+      operationId: listSkillVersions
+      summary: List skill versions
+      tags: [Skills]
+      parameters:
+        - $ref: "#/components/parameters/SkillId"
+      responses:
+        "200":
+          description: Version list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SkillVersion"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /skills/{skillId}/test:
+    post:
+      operationId: runSkillTests
+      summary: Run test cases for a skill
+      tags: [Skills]
+      parameters:
+        - $ref: "#/components/parameters/SkillId"
+      responses:
+        "200":
+          description: Test results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  passed:
+                    type: integer
+                  failed:
+                    type: integer
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        testCase:
+                          type: string
+                        passed:
+                          type: boolean
+                        output:
+                          type: object
+                        error:
+                          type: string
+                          nullable: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /skills/{skillId}/submit-approval:
+    post:
+      operationId: submitSkillForApproval
+      summary: Submit skill for admin approval
+      tags: [Skills]
+      parameters:
+        - $ref: "#/components/parameters/SkillId"
+      responses:
+        "200":
+          description: Submitted for approval
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+        "400":
+          description: Skill not in draft or tests not passing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # --- Admin Skill Endpoints ---
+  /admin/skills:
+    post:
+      operationId: createOrgSkill
+      summary: Create organization-level skill
+      tags: [Skills Admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillCreate"
+      responses:
+        "201":
+          description: Org skill created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/skills/{skillId}/publish:
+    put:
+      operationId: publishOrgSkill
+      summary: Publish organization skill
+      tags: [Skills Admin]
+      parameters:
+        - $ref: "#/components/parameters/SkillId"
+      responses:
+        "200":
+          description: Skill published
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/skills/{skillId}/delist:
+    put:
+      operationId: delistOrgSkill
+      summary: Delist organization skill
+      tags: [Skills Admin]
+      parameters:
+        - $ref: "#/components/parameters/SkillId"
+      responses:
+        "200":
+          description: Skill delisted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/skills/approvals:
+    get:
+      operationId: listPendingApprovals
+      summary: List pending skill approvals
+      tags: [Skills Admin]
+      responses:
+        "200":
+          description: Pending approvals
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SkillApproval"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/skills/approvals/{approvalId}:
+    post:
+      operationId: reviewSkillApproval
+      summary: Approve, reject, or request changes
+      tags: [Skills Admin]
+      parameters:
+        - name: approvalId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [approved, rejected, changes_requested]
+                comment:
+                  type: string
+      responses:
+        "200":
+          description: Review recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillApproval"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ============================================================
+  #  MOBS  (from MOB Orchestration Service)
+  # ============================================================
+  /mobs:
+    get:
+      operationId: listMobs
+      summary: List user's MOBs
+      tags: [MOBs]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [draft, ready, active, error]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: MOB list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MOB"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createMob
+      summary: Create MOB
+      tags: [MOBs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MOBCreate"
+      responses:
+        "201":
+          description: MOB created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MOB"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /mobs/{mobId}:
+    get:
+      operationId: getMob
+      summary: Get MOB detail
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      responses:
+        "200":
+          description: MOB detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MOB"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: updateMob
+      summary: Update MOB
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MOBUpdate"
+      responses:
+        "200":
+          description: MOB updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MOB"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteMob
+      summary: Delete MOB
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      responses:
+        "204":
+          description: MOB deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: MOB is in use by a workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /mobs/{mobId}/members:
+    put:
+      operationId: setMobMembers
+      summary: Set member agents
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [members]
+              properties:
+                members:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/MOBMemberInput"
+      responses:
+        "200":
+          description: Members updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MOB"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /mobs/{mobId}/topology:
+    put:
+      operationId: setMobTopology
+      summary: Set collaboration topology
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [topologyType]
+              properties:
+                topologyType:
+                  type: string
+                  enum: [serial_pipeline, parallel, supervisor_executor, custom]
+                topologyConfig:
+                  type: object
+                  description: Custom topology graph definition (required when topologyType is custom)
+      responses:
+        "200":
+          description: Topology updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MOB"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /mobs/{mobId}/knowledge-bases:
+    put:
+      operationId: linkMobKnowledgeBases
+      summary: Link knowledge bases to MOB
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [knowledgeBases]
+              properties:
+                knowledgeBases:
+                  type: array
+                  items:
+                    type: object
+                    required: [knowledgeBaseId, accessScope]
+                    properties:
+                      knowledgeBaseId:
+                        type: string
+                        format: uuid
+                      accessScope:
+                        type: string
+                        enum: [all_members, specific_agents]
+                      allowedAgentIds:
+                        type: array
+                        items:
+                          type: string
+                          format: uuid
+      responses:
+        "200":
+          description: Knowledge bases linked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MOB"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /mobs/{mobId}/memory:
+    put:
+      operationId: configureMobMemory
+      summary: Configure memory settings
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MOBMemoryConfig"
+      responses:
+        "200":
+          description: Memory configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MOBMemoryConfig"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: clearMobMemory
+      summary: Clear MOB memory
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      responses:
+        "204":
+          description: Memory cleared
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /mobs/{mobId}/memory/usage:
+    get:
+      operationId: getMobMemoryUsage
+      summary: Get memory usage stats
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      responses:
+        "200":
+          description: Memory usage stats
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usedTokens:
+                    type: integer
+                    format: int64
+                  maxCapacityTokens:
+                    type: integer
+                    format: int64
+                  utilizationPercent:
+                    type: number
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /mobs/{mobId}/sandbox:
+    put:
+      operationId: configureMobSandbox
+      summary: Configure sandbox settings
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MOBSandboxConfig"
+      responses:
+        "200":
+          description: Sandbox configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MOBSandboxConfig"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /mobs/{mobId}/harness:
+    put:
+      operationId: configureMobHarness
+      summary: Configure MOB-level harness
+      tags: [MOBs]
+      parameters:
+        - $ref: "#/components/parameters/MobId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MOBHarness"
+      responses:
+        "200":
+          description: Harness configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MOBHarness"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ============================================================
+  #  WORKSPACES  (from Workspace Service)
+  # ============================================================
+  /workspaces:
+    get:
+      operationId: listWorkspaces
+      summary: List user's workspaces
+      tags: [Workspaces]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, archived]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Workspace list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Workspace"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createWorkspace
+      summary: Create workspace
+      tags: [Workspaces]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceCreate"
+      responses:
+        "201":
+          description: Workspace created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /workspaces/{workspaceId}:
+    get:
+      operationId: getWorkspace
+      summary: Get workspace detail
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: Workspace detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: updateWorkspace
+      summary: Update workspace
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceUpdate"
+      responses:
+        "200":
+          description: Workspace updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteWorkspace
+      summary: Delete workspace
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "204":
+          description: Workspace deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /workspaces/{workspaceId}/mobs:
+    put:
+      operationId: setWorkspaceMobs
+      summary: Set MOB assignments
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mobIds]
+              properties:
+                mobIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        "200":
+          description: MOBs assigned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /workspaces/{workspaceId}/memory:
+    get:
+      operationId: getWorkspaceMemory
+      summary: Get global memory state
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: Global memory state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                        value:
+                          type: object
+                        version:
+                          type: integer
+                        updatedAt:
+                          type: string
+                          format: date-time
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: clearWorkspaceMemory
+      summary: Clear global memory
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "204":
+          description: Memory cleared
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /workspaces/{workspaceId}/memory/config:
+    put:
+      operationId: configureWorkspaceMemory
+      summary: Configure global memory
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceMemoryConfig"
+      responses:
+        "200":
+          description: Memory configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceMemoryConfig"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /workspaces/{workspaceId}/validation:
+    put:
+      operationId: configureWorkspaceValidation
+      summary: Configure validation resources
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceValidationConfig"
+      responses:
+        "200":
+          description: Validation configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceValidationConfig"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /workspaces/{workspaceId}/validation/benchmark:
+    post:
+      operationId: uploadBenchmarkDataset
+      summary: Upload benchmark dataset
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          description: Benchmark uploaded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  s3Key:
+                    type: string
+                  recordCount:
+                    type: integer
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /workspaces/{workspaceId}/observability:
+    put:
+      operationId: configureWorkspaceObservability
+      summary: Configure observability settings
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceObservabilityConfig"
+      responses:
+        "200":
+          description: Observability configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceObservabilityConfig"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /workspaces/{workspaceId}/overview:
+    get:
+      operationId: getWorkspaceResourceOverview
+      summary: Get resource overview panel
+      tags: [Workspaces]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: Resource overview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workspace:
+                    $ref: "#/components/schemas/Workspace"
+                  mobs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MOB"
+                  deploymentStatus:
+                    type: object
+                    properties:
+                      active:
+                        type: integer
+                      building:
+                        type: integer
+                      failed:
+                        type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    AgentId:
+      name: agentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    SkillId:
+      name: skillId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MobId:
+      name: mobId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    RateLimited:
+      description: Quota exceeded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, timestamp]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            details:
+              type: object
+
+    # ---- Agent Schemas ----
+    Agent:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        roleType:
+          type: string
+          enum: [data_analyst, software_engineer, test_engineer, business_analyst, custom]
+        modelId:
+          type: string
+        systemPrompt:
+          type: string
+        status:
+          type: string
+          enum: [draft, ready, running, error, disabled]
+        skills:
+          type: array
+          items:
+            type: object
+            properties:
+              skillId:
+                type: string
+                format: uuid
+              skillName:
+                type: string
+        harness:
+          $ref: "#/components/schemas/AgentHarness"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    AgentCreate:
+      type: object
+      required: [name, roleType, modelId]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        roleType:
+          type: string
+          enum: [data_analyst, software_engineer, test_engineer, business_analyst, custom]
+        modelId:
+          type: string
+        systemPrompt:
+          type: string
+        templateId:
+          type: string
+          format: uuid
+          description: Create from a predefined template
+
+    AgentUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        modelId:
+          type: string
+        systemPrompt:
+          type: string
+
+    AgentHarness:
+      type: object
+      properties:
+        inputSpec:
+          type: object
+          properties:
+            format:
+              type: string
+            maxLength:
+              type: integer
+            requiredFields:
+              type: array
+              items:
+                type: string
+            validationRules:
+              type: object
+        outputSpec:
+          type: object
+          properties:
+            format:
+              type: string
+            maxLength:
+              type: integer
+            requiredFields:
+              type: array
+              items:
+                type: string
+            template:
+              type: string
+        toolFailure:
+          type: object
+          properties:
+            maxRetries:
+              type: integer
+            retryIntervalMs:
+              type: integer
+            fallbackStrategy:
+              type: string
+        timeout:
+          type: object
+          properties:
+            stepTimeoutMs:
+              type: integer
+            totalTimeoutMs:
+              type: integer
+        boundaries:
+          type: object
+          properties:
+            prohibitedActions:
+              type: array
+              items:
+                type: string
+            resourceWhitelist:
+              type: array
+              items:
+                type: string
+
+    AgentTemplate:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        roleType:
+          type: string
+        defaultSystemPrompt:
+          type: string
+        recommendedSkillIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        recommendedTools:
+          type: array
+          items:
+            type: string
+        defaultHarness:
+          $ref: "#/components/schemas/AgentHarness"
+
+    # ---- Skill Schemas ----
+    Skill:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        category:
+          type: string
+        skillType:
+          type: string
+          enum: [tool_invocation, knowledge_retrieval, code_execution, composite]
+        source:
+          type: string
+          enum: [system, organization, user]
+        ownerId:
+          type: string
+          format: uuid
+        scope:
+          type: object
+          properties:
+            departments:
+              type: array
+              items:
+                type: string
+            roleTypes:
+              type: array
+              items:
+                type: string
+        securityLevel:
+          type: string
+          enum: [public, internal, confidential]
+        status:
+          type: string
+          enum: [draft, pending_approval, approved, published, delisted]
+        compatibleRoleTypes:
+          type: array
+          items:
+            type: string
+        currentVersionId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    SkillCreate:
+      type: object
+      required: [name, skillType]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        category:
+          type: string
+        skillType:
+          type: string
+          enum: [tool_invocation, knowledge_retrieval, code_execution, composite]
+        definition:
+          type: object
+          description: "API config, code artifact, or prompt template"
+        inputSchema:
+          type: object
+        outputSchema:
+          type: object
+        testCases:
+          type: array
+          items:
+            type: object
+        compatibleRoleTypes:
+          type: array
+          items:
+            type: string
+
+    SkillUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        category:
+          type: string
+        definition:
+          type: object
+        inputSchema:
+          type: object
+        outputSchema:
+          type: object
+        testCases:
+          type: array
+          items:
+            type: object
+
+    SkillVersion:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        skillId:
+          type: string
+          format: uuid
+        versionNumber:
+          type: integer
+        definition:
+          type: object
+        inputSchema:
+          type: object
+        outputSchema:
+          type: object
+        testCases:
+          type: array
+          items:
+            type: object
+        securityScanResult:
+          type: object
+          nullable: true
+          properties:
+            status:
+              type: string
+              enum: [passed, failed, pending]
+            findings:
+              type: array
+              items:
+                type: object
+                properties:
+                  stage:
+                    type: string
+                  severity:
+                    type: string
+                  detail:
+                    type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    SkillApproval:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        skillId:
+          type: string
+          format: uuid
+        versionId:
+          type: string
+          format: uuid
+        submittedBy:
+          type: string
+          format: uuid
+        reviewerId:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          type: string
+          enum: [pending, approved, rejected, changes_requested]
+        reviewComment:
+          type: string
+          nullable: true
+        submittedAt:
+          type: string
+          format: date-time
+        reviewedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    # ---- MOB Schemas ----
+    MOB:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        targetTask:
+          type: string
+        topologyType:
+          type: string
+          enum: [serial_pipeline, parallel, supervisor_executor, custom]
+        topologyConfig:
+          type: object
+          nullable: true
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              agentId:
+                type: string
+                format: uuid
+              agentName:
+                type: string
+              roleInMob:
+                type: string
+                nullable: true
+              executionOrder:
+                type: integer
+                nullable: true
+        status:
+          type: string
+          enum: [draft, ready, active, error]
+        memoryConfig:
+          $ref: "#/components/schemas/MOBMemoryConfig"
+        sandboxConfig:
+          $ref: "#/components/schemas/MOBSandboxConfig"
+        harness:
+          $ref: "#/components/schemas/MOBHarness"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    MOBCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        targetTask:
+          type: string
+        topologyType:
+          type: string
+          enum: [serial_pipeline, parallel, supervisor_executor, custom]
+
+    MOBUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        targetTask:
+          type: string
+
+    MOBMemberInput:
+      type: object
+      required: [agentId]
+      properties:
+        agentId:
+          type: string
+          format: uuid
+        roleInMob:
+          type: string
+        executionOrder:
+          type: integer
+
+    MOBMemoryConfig:
+      type: object
+      properties:
+        shortTermEnabled:
+          type: boolean
+        longTermEnabled:
+          type: boolean
+        sharedBlackboardEnabled:
+          type: boolean
+        maxCapacityTokens:
+          type: integer
+          format: int64
+
+    MOBSandboxConfig:
+      type: object
+      properties:
+        toolWhitelist:
+          type: array
+          items:
+            type: string
+        cpuLimit:
+          type: string
+        memoryLimitMb:
+          type: integer
+        executionTimeoutMs:
+          type: integer
+        networkPolicy:
+          type: string
+          enum: [deny_all, allow_whitelisted, allow_all]
+        allowedDomains:
+          type: array
+          items:
+            type: string
+        filesystemPaths:
+          type: object
+          properties:
+            read:
+              type: array
+              items:
+                type: string
+            write:
+              type: array
+              items:
+                type: string
+
+    MOBHarness:
+      type: object
+      properties:
+        outputValidationRules:
+          type: object
+        retryStrategy:
+          type: object
+          properties:
+            maxRetries:
+              type: integer
+            backoff:
+              type: string
+        humanReviewTrigger:
+          type: object
+        prohibitedActions:
+          type: array
+          items:
+            type: string
+        maxConsecutiveErrors:
+          type: integer
+        escalationStrategy:
+          type: object
+          properties:
+            action:
+              type: string
+        communicationFormat:
+          type: string
+        deadlockTimeoutMs:
+          type: integer
+
+    # ---- Workspace Schemas ----
+    Workspace:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        businessScenario:
+          type: string
+        status:
+          type: string
+          enum: [active, archived]
+        mobIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        memoryConfig:
+          $ref: "#/components/schemas/WorkspaceMemoryConfig"
+        validationConfig:
+          $ref: "#/components/schemas/WorkspaceValidationConfig"
+        observabilityConfig:
+          $ref: "#/components/schemas/WorkspaceObservabilityConfig"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    WorkspaceCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        businessScenario:
+          type: string
+
+    WorkspaceUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        businessScenario:
+          type: string
+
+    WorkspaceMemoryConfig:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        maxCapacityTokens:
+          type: integer
+          format: int64
+        concurrencyControl:
+          type: string
+          enum: [optimistic_locking, version_number]
+
+    WorkspaceValidationConfig:
+      type: object
+      properties:
+        evalModelId:
+          type: string
+          nullable: true
+        evalCriteria:
+          type: object
+          properties:
+            accuracy:
+              type: boolean
+            relevance:
+              type: boolean
+            safety:
+              type: boolean
+            format:
+              type: boolean
+        benchmarkDatasetS3Key:
+          type: string
+          nullable: true
+        validationRules:
+          type: array
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum: [regex, json_schema, script]
+              definition:
+                type: object
+        validationMode:
+          type: string
+          enum: [synchronous, asynchronous]
+
+    WorkspaceObservabilityConfig:
+      type: object
+      properties:
+        metricsEnabled:
+          type: boolean
+        logLevel:
+          type: string
+          enum: [debug, info, warn, error]
+        alertRules:
+          type: array
+          items:
+            type: object
+            properties:
+              metric:
+                type: string
+              operator:
+                type: string
+                enum: [gt, gte, lt, lte, eq]
+              threshold:
+                type: number
+              channels:
+                type: array
+                items:
+                  type: string
+        tracingEnabled:
+          type: boolean
+        cloudwatchNamespace:
+          type: string
+          nullable: true
+        webhookUrl:
+          type: string
+          nullable: true

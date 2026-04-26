@@ -1,0 +1,83 @@
+# =============================================================================
+# Agent2TheWorld — AWS CodeBuild Build Specification
+# Builds all 8 service Docker images and pushes to ECR.
+#
+# Required environment variables (set in CodeBuild project):
+#   AWS_ACCOUNT_ID        - AWS account ID
+#   AWS_DEFAULT_REGION    - Target region (e.g., us-west-2)
+#   IMAGE_TAG             - Tag for images (default: latest)
+#   ENV_NAME              - Environment name (dev/staging/prod)
+# =============================================================================
+
+version: 0.2
+
+env:
+  variables:
+    IMAGE_TAG: "latest"
+    ENV_NAME: "dev"
+
+phases:
+  pre_build:
+    commands:
+      - echo "Logging in to Amazon ECR..."
+      - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
+      - COMMIT_HASH=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c 1-8)
+      - IMAGE_TAG=${IMAGE_TAG:-$COMMIT_HASH}
+      - ECR_REGISTRY=$AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
+
+  build:
+    commands:
+      - echo "Building service images..."
+      - |
+        SERVICES="identity credential core_domain system_generator deployment guardrail observability audit_governance"
+        for SERVICE_DIR in $SERVICES; do
+          # Convert underscores to hyphens for ECR repo name
+          SERVICE_NAME=$(echo $SERVICE_DIR | tr '_' '-')
+          ECR_REPO=$ECR_REGISTRY/a2tw/$SERVICE_NAME
+
+          echo "=== Building $SERVICE_NAME ==="
+          docker build \
+            --build-arg SERVICE_NAME=$SERVICE_DIR \
+            --target service \
+            -t $ECR_REPO:$IMAGE_TAG \
+            -t $ECR_REPO:$ENV_NAME-latest \
+            -t $ECR_REPO:$ENV_NAME-$COMMIT_HASH \
+            .
+        done
+
+  post_build:
+    commands:
+      - echo "Pushing images to ECR..."
+      - |
+        SERVICES="identity credential core_domain system_generator deployment guardrail observability audit_governance"
+        for SERVICE_DIR in $SERVICES; do
+          SERVICE_NAME=$(echo $SERVICE_DIR | tr '_' '-')
+          ECR_REPO=$ECR_REGISTRY/a2tw/$SERVICE_NAME
+
+          echo "=== Pushing $SERVICE_NAME ==="
+          docker push $ECR_REPO:$IMAGE_TAG
+          docker push $ECR_REPO:$ENV_NAME-latest
+          docker push $ECR_REPO:$ENV_NAME-$COMMIT_HASH
+        done
+      - echo "All images pushed successfully."
+      - |
+        # Write image definitions for ECS deployment
+        SERVICES="identity credential core_domain system_generator deployment guardrail observability audit_governance"
+        echo "[" > imagedefinitions.json
+        FIRST=true
+        for SERVICE_DIR in $SERVICES; do
+          SERVICE_NAME=$(echo $SERVICE_DIR | tr '_' '-')
+          ECR_REPO=$ECR_REGISTRY/a2tw/$SERVICE_NAME
+          if [ "$FIRST" = true ]; then FIRST=false; else echo "," >> imagedefinitions.json; fi
+          echo "  {\"name\":\"$SERVICE_NAME\",\"imageUri\":\"$ECR_REPO:$ENV_NAME-$COMMIT_HASH\"}" >> imagedefinitions.json
+        done
+        echo "]" >> imagedefinitions.json
+      - cat imagedefinitions.json
+
+artifacts:
+  files:
+    - imagedefinitions.json
+
+cache:
+  paths:
+    - '/root/.cache/pip/**/*'

@@ -1,0 +1,17 @@
+{
+  "name": "a2tw-frontend",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --filter user-portal dev",
+    "dev:admin": "pnpm --filter admin-portal dev",
+    "build": "pnpm -r build",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r --if-present test"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

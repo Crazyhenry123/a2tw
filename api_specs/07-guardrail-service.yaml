@@ -1,0 +1,489 @@
+openapi: "3.1.0"
+info:
+  title: Agent2TheWorld Guardrail Service
+  version: "1.0.0"
+  description: |
+    Manages safety guardrail definitions, templates, and enforcement configuration
+    for all AI components. Handles input content filtering, output review, and
+    behavioral guardrails (translated to Cedar policies for AgentCore enforcement).
+    Integrates with Amazon Bedrock Guardrails for native model-level protections.
+
+servers:
+  - url: /api/v1
+
+security:
+  - bearerAuth: []
+
+paths:
+  # --- Guardrail Configs ---
+  /guardrails:
+    get:
+      operationId: listGuardrails
+      summary: List guardrail configurations
+      tags: [Guardrails]
+      parameters:
+        - name: scopeType
+          in: query
+          schema:
+            type: string
+            enum: [input, output, behavioral]
+        - name: ownerType
+          in: query
+          schema:
+            type: string
+            enum: [user, organization]
+      responses:
+        "200":
+          description: Guardrail config list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/GuardrailConfig"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createGuardrail
+      summary: Create guardrail configuration
+      tags: [Guardrails]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GuardrailConfigCreate"
+      responses:
+        "201":
+          description: Guardrail created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardrailConfig"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /guardrails/{guardrailId}:
+    put:
+      operationId: updateGuardrail
+      summary: Update guardrail configuration
+      tags: [Guardrails]
+      parameters:
+        - $ref: "#/components/parameters/GuardrailId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GuardrailConfigUpdate"
+      responses:
+        "200":
+          description: Guardrail updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardrailConfig"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteGuardrail
+      summary: Delete guardrail configuration
+      tags: [Guardrails]
+      parameters:
+        - $ref: "#/components/parameters/GuardrailId"
+      responses:
+        "204":
+          description: Guardrail deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Cannot delete mandatory org-level guardrail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # --- Guardrail Templates ---
+  /guardrail-templates:
+    get:
+      operationId: listGuardrailTemplates
+      summary: List guardrail templates
+      tags: [Guardrail Templates]
+      parameters:
+        - name: ownerType
+          in: query
+          schema:
+            type: string
+            enum: [user, organization]
+      responses:
+        "200":
+          description: Template list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/GuardrailTemplate"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createGuardrailTemplate
+      summary: Create guardrail template
+      tags: [Guardrail Templates]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GuardrailTemplateCreate"
+      responses:
+        "201":
+          description: Template created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardrailTemplate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /guardrail-templates/{templateId}:
+    put:
+      operationId: updateGuardrailTemplate
+      summary: Update guardrail template
+      tags: [Guardrail Templates]
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GuardrailTemplateUpdate"
+      responses:
+        "200":
+          description: Template updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardrailTemplate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # --- Admin Org-Level Templates ---
+  /admin/guardrail-templates:
+    post:
+      operationId: createOrgGuardrailTemplate
+      summary: Create org-level mandatory guardrail template
+      tags: [Guardrail Templates Admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GuardrailTemplateCreate"
+      responses:
+        "201":
+          description: Org template created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardrailTemplate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    GuardrailId:
+      name: guardrailId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, timestamp]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            details:
+              type: object
+
+    GuardrailConfig:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        ownerId:
+          type: string
+          format: uuid
+        ownerType:
+          type: string
+          enum: [user, organization]
+        scopeType:
+          type: string
+          enum: [input, output, behavioral]
+        name:
+          type: string
+        rules:
+          $ref: "#/components/schemas/GuardrailRules"
+        isMandatory:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    GuardrailConfigCreate:
+      type: object
+      required: [scopeType, name, rules]
+      properties:
+        scopeType:
+          type: string
+          enum: [input, output, behavioral]
+        name:
+          type: string
+        rules:
+          $ref: "#/components/schemas/GuardrailRules"
+
+    GuardrailConfigUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        rules:
+          $ref: "#/components/schemas/GuardrailRules"
+
+    GuardrailRules:
+      description: |
+        Rule definitions vary by scope type. Input rules handle content
+        filtering, output rules handle review, behavioral rules handle
+        tool and resource restrictions.
+      type: object
+      properties:
+        # Input rules
+        contentFilters:
+          type: array
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum: [pii_detection, profanity, topic_restriction]
+              action:
+                type: string
+                enum: [mask, block, warn]
+        topicRestrictions:
+          type: object
+          properties:
+            denied:
+              type: array
+              items:
+                type: string
+        injectionProtection:
+          type: object
+          properties:
+            enabled:
+              type: boolean
+        maxInputLength:
+          type: integer
+        # Output rules
+        contentReview:
+          type: object
+          properties:
+            harmful:
+              type: boolean
+            bias:
+              type: boolean
+            misinformation:
+              type: boolean
+        formatCompliance:
+          type: object
+          description: JSON Schema for output format
+        dataLeakagePrevention:
+          type: object
+          properties:
+            patterns:
+              type: array
+              items:
+                type: string
+        maxRetriesOnViolation:
+          type: integer
+        # Behavioral rules
+        toolWhitelist:
+          type: array
+          items:
+            type: string
+        resourceScope:
+          type: object
+          properties:
+            s3Paths:
+              type: array
+              items:
+                type: string
+            tables:
+              type: array
+              items:
+                type: string
+        rateLimit:
+          type: object
+          properties:
+            maxCallsPerMinute:
+              type: integer
+        costLimit:
+          type: object
+          properties:
+            maxTokensPerTask:
+              type: integer
+        sensitiveOpsRequireApproval:
+          type: array
+          items:
+            type: string
+
+    GuardrailTemplate:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        ownerId:
+          type: string
+          format: uuid
+        ownerType:
+          type: string
+          enum: [user, organization]
+        isMandatory:
+          type: boolean
+        inputRules:
+          type: object
+        outputRules:
+          type: object
+        behavioralRules:
+          type: object
+        version:
+          type: integer
+        referenceCount:
+          type: integer
+          description: How many agents/systems use this template
+
+    GuardrailTemplateCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        isMandatory:
+          type: boolean
+          default: false
+        inputRules:
+          type: object
+        outputRules:
+          type: object
+        behavioralRules:
+          type: object
+
+    GuardrailTemplateUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        inputRules:
+          type: object
+        outputRules:
+          type: object
+        behavioralRules:
+          type: object
+
+    GuardrailViolation:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        guardrailId:
+          type: string
+          format: uuid
+        agentId:
+          type: string
+          format: uuid
+        scopeType:
+          type: string
+          enum: [input, output, behavioral]
+        violationDetail:
+          type: object
+        occurredAt:
+          type: string
+          format: date-time

@@ -1,0 +1,581 @@
+openapi: "3.1.0"
+info:
+  title: Agent2TheWorld Identity & Access Service
+  version: "1.0.0"
+  description: |
+    Centralized identity, authentication, authorization, and RBAC service.
+    Manages user profiles, roles, permissions, and quotas.
+
+servers:
+  - url: /api/v1
+
+security:
+  - bearerAuth: []
+
+paths:
+  # --- Profile ---
+  /profile:
+    get:
+      operationId: getCurrentProfile
+      summary: Get current user profile
+      tags: [Profile]
+      responses:
+        "200":
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      operationId: updateProfile
+      summary: Update display name or avatar
+      tags: [Profile]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName:
+                  type: string
+                avatarUrl:
+                  type: string
+      responses:
+        "200":
+          description: Updated profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /profile/avatar:
+    post:
+      operationId: uploadAvatar
+      summary: Upload avatar image
+      tags: [Profile]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          description: Avatar uploaded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  avatarUrl:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # --- Admin Users ---
+  /admin/users:
+    get:
+      operationId: listUsers
+      summary: List all users (admin)
+      tags: [Admin Users]
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+        - name: department
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, suspended, deactivated]
+      responses:
+        "200":
+          description: Paginated user list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/User"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/users/{userId}/role:
+    patch:
+      operationId: assignUserRole
+      summary: Assign role to a user
+      tags: [Admin Users]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roleId]
+              properties:
+                roleId:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Role assigned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/users/batch-role:
+    post:
+      operationId: batchAssignRole
+      summary: Batch role assignment
+      tags: [Admin Users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userIds, roleId]
+              properties:
+                userIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                roleId:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Batch result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  succeeded:
+                    type: integer
+                  failed:
+                    type: integer
+                  errors:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        userId:
+                          type: string
+                        error:
+                          type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  # --- Admin Roles ---
+  /admin/roles:
+    get:
+      operationId: listRoles
+      summary: List roles
+      tags: [Admin Roles]
+      responses:
+        "200":
+          description: Role list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Role"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createRole
+      summary: Create custom role
+      tags: [Admin Roles]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoleCreate"
+      responses:
+        "201":
+          description: Role created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Role"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /admin/roles/{roleId}:
+    put:
+      operationId: updateRole
+      summary: Update role permissions
+      tags: [Admin Roles]
+      parameters:
+        - name: roleId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoleUpdate"
+      responses:
+        "200":
+          description: Role updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Role"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # --- Admin Quotas ---
+  /admin/quotas:
+    get:
+      operationId: listQuotaTemplates
+      summary: List quota templates
+      tags: [Admin Quotas]
+      responses:
+        "200":
+          description: Quota template list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/QuotaTemplate"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/quotas/{userId}:
+    put:
+      operationId: overrideUserQuota
+      summary: Override user quota
+      tags: [Admin Quotas]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuotaOverride"
+      responses:
+        "200":
+          description: Quota overridden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuotaTemplate"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # --- Audit ---
+  /admin/audit/permissions:
+    get:
+      operationId: getPermissionAuditReport
+      summary: Permission audit report
+      tags: [Admin Audit]
+      responses:
+        "200":
+          description: Permission audit report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionAuditReport"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Resource conflict (duplicate)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, timestamp]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            details:
+              type: object
+
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        avatarUrl:
+          type: string
+          nullable: true
+        department:
+          type: string
+        jobTitle:
+          type: string
+        roleId:
+          type: string
+          format: uuid
+        roleName:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended, deactivated]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    Role:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        level:
+          type: integer
+          description: "Hierarchy: 0=superadmin, 1=dept_admin, 2=user, 3=readonly"
+        permissions:
+          type: array
+          items:
+            type: string
+        quotaTemplateId:
+          type: string
+          format: uuid
+        isSystem:
+          type: boolean
+
+    RoleCreate:
+      type: object
+      required: [name, level, permissions]
+      properties:
+        name:
+          type: string
+        level:
+          type: integer
+        permissions:
+          type: array
+          items:
+            type: string
+        quotaTemplateId:
+          type: string
+          format: uuid
+
+    RoleUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+        quotaTemplateId:
+          type: string
+          format: uuid
+
+    QuotaTemplate:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        maxWorkspaces:
+          type: integer
+        maxMobsPerWorkspace:
+          type: integer
+        maxAgents:
+          type: integer
+        maxDeployedSystems:
+          type: integer
+        monthlyTokenLimit:
+          type: integer
+          format: int64
+        storageLimitBytes:
+          type: integer
+          format: int64
+
+    QuotaOverride:
+      type: object
+      properties:
+        maxWorkspaces:
+          type: integer
+        maxMobsPerWorkspace:
+          type: integer
+        maxAgents:
+          type: integer
+        maxDeployedSystems:
+          type: integer
+        monthlyTokenLimit:
+          type: integer
+          format: int64
+        storageLimitBytes:
+          type: integer
+          format: int64
+
+    PermissionAuditReport:
+      type: object
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+        totalUsers:
+          type: integer
+        roleDistribution:
+          type: array
+          items:
+            type: object
+            properties:
+              roleName:
+                type: string
+              userCount:
+                type: integer
+        findings:
+          type: array
+          items:
+            type: object
+            properties:
+              userId:
+                type: string
+                format: uuid
+              finding:
+                type: string
+              severity:
+                type: string
+                enum: [high, medium, low]

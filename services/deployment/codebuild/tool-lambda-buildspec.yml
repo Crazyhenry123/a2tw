@@ -1,0 +1,134 @@
+version: 0.2
+
+# Buildspec for a2tw-tool-lambda-build (one CodeBuild project, reused for
+# every dept-admin Lambda tool). The dept-admin service triggers this project
+# with env overrides identifying the artifact + target Lambda config.
+#
+# Env (all required, passed via StartBuild environmentVariablesOverride):
+#   DEPLOYMENT_ID           UUID; used as the idempotency/correlation key
+#   ARTIFACT_S3_BUCKET      S3 bucket holding the source zip
+#   ARTIFACT_S3_KEY         e.g. tool-artifacts/<artifact_id>/source.zip
+#   LAMBDA_FUNCTION_NAME    a2tw-dept-tool-<tool_id>   (enforced by service)
+#   LAMBDA_RUNTIME          python3.11|12|13 | nodejs20.x|22.x
+#   LAMBDA_HANDLER          module.function  (service-validated)
+#   LAMBDA_ROLE_ARN         execution role for the Lambda (service-validated)
+#   LAMBDA_TIMEOUT          seconds (1-900)
+#   LAMBDA_MEMORY_MB        128-10240
+#   LAMBDA_ENV_JSON         JSON object; optional (defaults to '{}')
+#   OUTPUT_BUCKET           S3 bucket to upload the built zip + logs to
+#   OUTPUT_KEY_PREFIX       e.g. tool-builds/<deployment_id>/
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+      nodejs: 22
+    commands:
+      - echo "[install] deployment_id=$DEPLOYMENT_ID function=$LAMBDA_FUNCTION_NAME runtime=$LAMBDA_RUNTIME"
+      # jq is required by the post_build phase to assemble Lambda CLI JSON
+      # payloads safely (shell-quoting a JSON object is not). Standard:7.0
+      # doesn't guarantee jq; install explicitly.
+      - (command -v jq >/dev/null 2>&1) || (apt-get update -qq && apt-get install -y --no-install-recommends jq)
+      - mkdir -p /tmp/src /tmp/pkg
+
+  pre_build:
+    commands:
+      # Pull source artifact
+      - aws s3 cp "s3://${ARTIFACT_S3_BUCKET}/${ARTIFACT_S3_KEY}" /tmp/src.zip
+      - unzip -q /tmp/src.zip -d /tmp/src
+
+  build:
+    commands:
+      - cd /tmp/src
+      # Python dependencies
+      - |
+        if [ -f requirements.txt ]; then
+          case "$LAMBDA_RUNTIME" in
+            python3.11) PY=python3.11 ;;
+            python3.12) PY=python3.12 ;;
+            python3.13) PY=python3.13 ;;
+            *)          PY=python3.12 ;;
+          esac
+          echo "[build] installing Python deps with $PY"
+          $PY -m pip install --quiet --no-cache-dir \
+            --target /tmp/pkg -r requirements.txt
+        fi
+      # Node dependencies
+      - |
+        if [ -f package.json ]; then
+          echo "[build] installing npm deps"
+          npm install --omit=dev --no-audit --prefer-offline --prefix /tmp/src
+        fi
+      # Copy source over dependencies so user code wins on file conflicts
+      - cp -R /tmp/src/. /tmp/pkg/
+      # Zip
+      - cd /tmp/pkg && zip -qr /tmp/lambda.zip .
+      - BUILT_SIZE=$(wc -c < /tmp/lambda.zip)
+      - echo "[build] built zip size=${BUILT_SIZE} bytes"
+      # Persist the built zip to S3 (useful for audit + rollback)
+      - aws s3 cp /tmp/lambda.zip "s3://${OUTPUT_BUCKET}/${OUTPUT_KEY_PREFIX}lambda.zip"
+
+  post_build:
+    commands:
+      # Build --cli-input-json payloads safely: pipe LAMBDA_ENV_JSON through
+      # `jq` so (a) the JSON is syntactically validated, (b) values are never
+      # re-expanded by the shell (closes command-injection via $(...)), and
+      # (c) we sidestep the broken `Variables=` shorthand, which is key=value
+      # only and does NOT accept a JSON object.
+      - echo "${LAMBDA_ENV_JSON:-{}}" | jq '.' > /tmp/env.json
+      - |
+        jq -n \
+          --arg fn "$LAMBDA_FUNCTION_NAME" \
+          --arg rt "$LAMBDA_RUNTIME" \
+          --arg h  "$LAMBDA_HANDLER" \
+          --argjson to "$LAMBDA_TIMEOUT" \
+          --argjson mem "$LAMBDA_MEMORY_MB" \
+          --slurpfile env /tmp/env.json \
+          '{FunctionName:$fn, Runtime:$rt, Handler:$h, Timeout:$to, MemorySize:$mem, Environment:{Variables: $env[0]}}' \
+          > /tmp/config-update.json
+      # Ensure Lambda function exists (create if missing) or update code.
+      - |
+        set -e
+        if aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" >/dev/null 2>&1; then
+          echo "[deploy] updating existing function $LAMBDA_FUNCTION_NAME"
+          aws lambda update-function-code \
+            --function-name "$LAMBDA_FUNCTION_NAME" \
+            --zip-file "fileb:///tmp/lambda.zip" \
+            --publish >/tmp/update.json
+          aws lambda wait function-updated \
+            --function-name "$LAMBDA_FUNCTION_NAME"
+          aws lambda update-function-configuration \
+            --cli-input-json file:///tmp/config-update.json >/dev/null
+        else
+          echo "[deploy] creating function $LAMBDA_FUNCTION_NAME"
+          jq -n \
+            --arg fn "$LAMBDA_FUNCTION_NAME" \
+            --arg rt "$LAMBDA_RUNTIME" \
+            --arg h  "$LAMBDA_HANDLER" \
+            --arg role "$LAMBDA_ROLE_ARN" \
+            --argjson to "$LAMBDA_TIMEOUT" \
+            --argjson mem "$LAMBDA_MEMORY_MB" \
+            --arg did "$DEPLOYMENT_ID" \
+            --slurpfile env /tmp/env.json \
+            '{FunctionName:$fn, Runtime:$rt, Handler:$h, Role:$role, Timeout:$to, MemorySize:$mem, Environment:{Variables: $env[0]}, Publish:true, Tags:{"a2tw:managed":"true","a2tw:deployment_id":$did}}' \
+            > /tmp/config-create.json
+          aws lambda create-function \
+            --cli-input-json file:///tmp/config-create.json \
+            --zip-file "fileb:///tmp/lambda.zip" >/tmp/create.json
+          aws lambda wait function-updated \
+            --function-name "$LAMBDA_FUNCTION_NAME"
+        fi
+      - FN_ARN=$(aws lambda get-function \
+          --function-name "$LAMBDA_FUNCTION_NAME" \
+          --query 'Configuration.FunctionArn' --output text)
+      - echo "[deploy] function_arn=$FN_ARN"
+      # Persist the ARN to a deterministic S3 key so the service can read it
+      # without parsing CodeBuild log output.
+      - echo -n "$FN_ARN" > /tmp/function_arn.txt
+      - aws s3 cp /tmp/function_arn.txt "s3://${OUTPUT_BUCKET}/${OUTPUT_KEY_PREFIX}function_arn.txt"
+
+artifacts:
+  discard-paths: yes
+  files:
+    - /tmp/function_arn.txt
+    - /tmp/lambda.zip

@@ -1,0 +1,8 @@
+{% for agent in agents -%}
+from .{{ agent.safe_name }} import build_agent as build_{{ agent.safe_name }}
+{% endfor %}
+__all__ = [
+    {% for agent in agents -%}
+    "build_{{ agent.safe_name }}",
+    {% endfor -%}
+]

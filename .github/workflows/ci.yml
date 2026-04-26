@@ -1,0 +1,103 @@
+name: CI — Lint & Test
+
+on:
+  pull_request:
+    branches: [dev, staging, main]
+  push:
+    branches: [dev]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      - name: Ruff check
+        run: ruff check packages/ services/
+      - name: Ruff format check
+        run: ruff format --check packages/ services/
+
+  test:
+    name: Test — ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - identity
+          - credential
+          - core_domain
+          - system_generator
+          - deployment
+          - guardrail
+          - observability
+          - audit_governance
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: agent2theworld
+          POSTGRES_USER: dev
+          POSTGRES_PASSWORD: devpassword
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dev -d agent2theworld"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Init database schemas
+        run: PGPASSWORD=devpassword psql -h localhost -U dev -d agent2theworld -f scripts/init-schemas.sql
+        env:
+          PGPASSWORD: devpassword
+
+      - name: Install shared packages
+        run: |
+          pip install packages/a2tw_dal/ packages/a2tw_common/
+
+      - name: Install service + test deps
+        run: |
+          pip install services/${{ matrix.service }}/
+          pip install pytest pytest-asyncio httpx
+
+      - name: Run tests
+        working-directory: services/${{ matrix.service }}
+        env:
+          A2TW_PG_HOST: localhost
+          A2TW_PG_PORT: "5432"
+          A2TW_PG_USER: dev
+          A2TW_PG_PASSWORD: devpassword
+          A2TW_PG_DATABASE: agent2theworld
+          A2TW_REDIS_URL: redis://localhost:6379/0
+          A2TW_ENVIRONMENT: test
+        run: |
+          if [ -d tests ]; then
+            pytest tests/ -v --tb=short
+          else
+            echo "No tests directory found — skipping"
+          fi

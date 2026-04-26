@@ -1,0 +1,305 @@
+openapi: "3.1.0"
+info:
+  title: Agent2TheWorld BFF Service
+  version: "1.0.0"
+  description: |
+    Backend-for-Frontend aggregation service. Provides composite endpoints
+    that merge data from multiple domain services for complex UI views,
+    plus WebSocket channel descriptions for real-time updates.
+
+servers:
+  - url: /api/v1
+
+security:
+  - bearerAuth: []
+
+paths:
+  /bff/workspace-overview/{workspaceId}:
+    get:
+      operationId: getWorkspaceOverview
+      summary: Aggregated workspace overview panel
+      description: |
+        Merges data from Workspace, MOB, Monitoring, and Deployment services
+        into a single response for the workspace overview UI (US-0505).
+      tags: [BFF Aggregation]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: Aggregated workspace overview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceOverview"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /bff/dashboard:
+    get:
+      operationId: getUserDashboard
+      summary: Aggregated user dashboard
+      description: |
+        Merges data from Credential, Agent, MOB, Deployment, and Monitoring
+        services for the main user dashboard (US-0901).
+      tags: [BFF Aggregation]
+      responses:
+        "200":
+          description: Aggregated user dashboard data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserDashboard"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /bff/admin-dashboard:
+    get:
+      operationId: getAdminDashboard
+      summary: Aggregated admin dashboard
+      description: |
+        Merges data from Admin, Monitoring, and Identity services
+        for the admin overview (US-1301).
+      tags: [BFF Aggregation]
+      responses:
+        "200":
+          description: Aggregated admin dashboard data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminDashboard"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /ws:
+    get:
+      operationId: websocketUpgrade
+      summary: WebSocket connection endpoint
+      description: |
+        Upgrades HTTP to WebSocket for real-time updates. After connection,
+        clients subscribe to channels by sending subscription messages.
+
+        **Channels:**
+        - `dashboard:{userId}` -- real-time resource status updates (from Monitoring)
+        - `generation:{generationId}` -- system generation progress (from System Generator)
+        - `deploy:{deploymentId}` -- build/deploy pipeline progress (from Deployment)
+        - `alerts:{userId}` -- real-time alert notifications (from Monitoring)
+        - `logs:{systemId}` -- live log tail (from Logging)
+        - `copilot:{sessionId}` -- Copilot response streaming (from Copilot)
+      tags: [WebSocket]
+      responses:
+        "101":
+          description: Switching protocols to WebSocket
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Cognito JWT token
+
+  parameters:
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid authentication token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, timestamp]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            details:
+              type: object
+
+    WorkspaceOverview:
+      type: object
+      properties:
+        workspace:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+            status:
+              type: string
+              enum: [active, archived]
+        mobs:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              status:
+                type: string
+              memberCount:
+                type: integer
+        deployments:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              status:
+                type: string
+              currentVersion:
+                type: integer
+              endpointUrl:
+                type: string
+        monitoring:
+          type: object
+          properties:
+            healthScore:
+              type: integer
+            activeAlerts:
+              type: integer
+            errorRate:
+              type: number
+            uptimePercent:
+              type: number
+
+    UserDashboard:
+      type: object
+      properties:
+        credentials:
+          type: object
+          properties:
+            status:
+              type: string
+            region:
+              type: string
+        agentSummary:
+          type: object
+          properties:
+            total:
+              type: integer
+            ready:
+              type: integer
+            draft:
+              type: integer
+            error:
+              type: integer
+        mobSummary:
+          type: object
+          properties:
+            total:
+              type: integer
+            ready:
+              type: integer
+        deploymentSummary:
+          type: object
+          properties:
+            total:
+              type: integer
+            active:
+              type: integer
+            degraded:
+              type: integer
+        alerts:
+          type: object
+          properties:
+            activeHigh:
+              type: integer
+            activeMedium:
+              type: integer
+        costSummary:
+          type: object
+          properties:
+            monthToDateUsd:
+              type: number
+            forecastUsd:
+              type: number
+
+    AdminDashboard:
+      type: object
+      properties:
+        userCount:
+          type: integer
+        activeSystemCount:
+          type: integer
+        orgCostMtdUsd:
+          type: number
+        alertSummary:
+          type: object
+          properties:
+            high:
+              type: integer
+            medium:
+              type: integer
+            low:
+              type: integer
+        complianceScore:
+          type: number
+        topDepartments:
+          type: array
+          items:
+            type: object
+            properties:
+              department:
+                type: string
+              userCount:
+                type: integer
+              costUsd:
+                type: number
+
+    WebSocketMessage:
+      description: Envelope for WebSocket messages (subscribe, unsubscribe, data)
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [subscribe, unsubscribe, data, error]
+        channel:
+          type: string
+          description: "Channel name, e.g. dashboard:{userId}"
+        payload:
+          type: object

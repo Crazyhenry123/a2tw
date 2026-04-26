@@ -1,0 +1,13 @@
+{
+  "pack_id": "strands/v1",
+  "version": "1.0.0",
+  "framework": "strands",
+  "files": [
+    "src/__init__.py",
+    "src/agents/__init__.py",
+    "src/agents/agent.py",
+    "src/entry_point.py"
+  ],
+  "per_agent_template": "src/agents/agent.py",
+  "description": "Strands Agents SDK v1: BedrockAgentCoreApp entry point + per-agent modules for single / supervisor_executor / serial_pipeline topologies. Tools are still a placeholder in v1; Phase 3 introduces a2tw_runtime integration."
+}

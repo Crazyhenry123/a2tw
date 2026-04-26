@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "a2tw-runtime"
+version = "0.1.0"
+description = "A2TW Runtime SDK — imported by generated agent packages at cold start to load MD skills and bootstrap gateway tools."
+requires-python = ">=3.12"
+# Base install is pure-python: frontmatter parser, error hierarchy,
+# observability helper, identity helper (lazy-imports the AgentCore
+# SDK). The deployment service installs this slim variant so its
+# CodeValidator can validate SKILL.md frontmatter without pulling
+# Strands or Bedrock runtime deps.
+#
+# Generated agent packages install with the `runtime` extra, which
+# adds the actual runtime dependencies:
+#   pip install a2tw-runtime[runtime]
+dependencies = []
+
+[project.optional-dependencies]
+runtime = [
+    "strands-agents>=0.1",
+    "bedrock-agentcore>=0.1",
+    "mcp>=1.0",
+]
+test = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.23",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["a2tw_runtime"]

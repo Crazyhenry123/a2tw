@@ -1,0 +1,1057 @@
+openapi: "3.1.0"
+info:
+  title: Agent2TheWorld Observability Service
+  version: "1.0.0"
+  description: |
+    Combined API surface for the three observability services:
+    Monitoring & Alerting, Logging & Tracing, and Notification.
+    Provides metrics dashboards, log search, alert management,
+    and notification delivery.
+
+servers:
+  - url: /api/v1
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ============================================================
+  #  MONITORING  (from Monitoring & Alerting Service)
+  # ============================================================
+  /monitoring/dashboard:
+    get:
+      operationId: getMonitoringDashboard
+      summary: User resource status overview
+      tags: [Monitoring]
+      responses:
+        "200":
+          description: Dashboard data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MonitoringDashboard"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /monitoring/systems/{systemId}:
+    get:
+      operationId: getSystemMetrics
+      summary: System runtime metrics
+      tags: [Monitoring]
+      parameters:
+        - $ref: "#/components/parameters/SystemId"
+        - name: timeRange
+          in: query
+          schema:
+            type: string
+            enum: [1h, 6h, 24h, 7d, 30d]
+            default: 24h
+      responses:
+        "200":
+          description: System metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemMetrics"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /monitoring/systems/{systemId}/trace/{traceId}:
+    get:
+      operationId: getCallChainTrace
+      summary: Get call chain trace
+      tags: [Monitoring]
+      parameters:
+        - $ref: "#/components/parameters/SystemId"
+        - name: traceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Call chain trace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TraceDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /monitoring/aws-resources:
+    get:
+      operationId: getAwsResourceStatus
+      summary: AWS resource status
+      tags: [Monitoring]
+      responses:
+        "200":
+          description: AWS resource status overview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credentialStatus:
+                    type: string
+                    enum: [valid, expired, invalid]
+                  resources:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type:
+                          type: string
+                        name:
+                          type: string
+                        status:
+                          type: string
+                          enum: [healthy, degraded, unavailable]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /monitoring/alerts:
+    get:
+      operationId: listAlerts
+      summary: List alerts (active and history)
+      tags: [Monitoring]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, acknowledged, silenced, resolved]
+        - name: severity
+          in: query
+          schema:
+            type: string
+            enum: [critical, high, medium, low]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Alert list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Alert"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /monitoring/alerts/{alertId}:
+    put:
+      operationId: updateAlert
+      summary: Acknowledge or silence an alert
+      tags: [Monitoring]
+      parameters:
+        - name: alertId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [acknowledge, silence, resolve]
+                silenceUntil:
+                  type: string
+                  format: date-time
+                  description: Required when action is silence
+      responses:
+        "200":
+          description: Alert updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Alert"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ============================================================
+  #  LOGS  (from Logging & Tracing Service)
+  # ============================================================
+  /logs/search:
+    get:
+      operationId: searchLogs
+      summary: Search logs by time, level, keyword, traceId
+      tags: [Logs]
+      parameters:
+        - name: startTime
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: endTime
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: level
+          in: query
+          schema:
+            type: string
+            enum: [DEBUG, INFO, WARN, ERROR]
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - name: traceId
+          in: query
+          schema:
+            type: string
+        - name: agentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: systemId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Log search results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LogEntry"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /logs/tail/{systemId}:
+    get:
+      operationId: tailLogs
+      summary: SSE stream for live log tail
+      description: Returns a Server-Sent Events stream of real-time logs for a system.
+      tags: [Logs]
+      parameters:
+        - $ref: "#/components/parameters/SystemId"
+        - name: level
+          in: query
+          schema:
+            type: string
+            enum: [DEBUG, INFO, WARN, ERROR]
+      responses:
+        "200":
+          description: SSE log stream
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/LogEntry"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /logs/trace/{traceId}:
+    get:
+      operationId: getTraceLog
+      summary: Get all logs for a trace
+      tags: [Logs]
+      parameters:
+        - name: traceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Trace logs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LogEntry"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /logs/errors:
+    get:
+      operationId: getAggregatedErrors
+      summary: Aggregated error view
+      tags: [Logs]
+      parameters:
+        - name: timeRange
+          in: query
+          schema:
+            type: string
+            enum: [1h, 24h, 7d]
+            default: 24h
+      responses:
+        "200":
+          description: Aggregated errors
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AggregatedError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /logs/errors/{errorId}/suggestion:
+    get:
+      operationId: getErrorSuggestion
+      summary: Get troubleshooting suggestion for an error
+      tags: [Logs]
+      parameters:
+        - name: errorId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Troubleshooting suggestion
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  errorCode:
+                    type: string
+                  suggestion:
+                    type: string
+                  relatedDocs:
+                    type: array
+                    items:
+                      type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /logs/export:
+    post:
+      operationId: exportLogs
+      summary: Export filtered logs
+      tags: [Logs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [startTime, endTime]
+              properties:
+                startTime:
+                  type: string
+                  format: date-time
+                endTime:
+                  type: string
+                  format: date-time
+                level:
+                  type: string
+                  enum: [DEBUG, INFO, WARN, ERROR]
+                keyword:
+                  type: string
+                systemId:
+                  type: string
+                  format: uuid
+                format:
+                  type: string
+                  enum: [json, csv]
+                  default: json
+      responses:
+        "202":
+          description: Export started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exportId:
+                    type: string
+                  downloadUrl:
+                    type: string
+                    nullable: true
+                    description: Available when export is complete
+                  status:
+                    type: string
+                    enum: [processing, complete]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /logs/production/{resourceId}:
+    get:
+      operationId: getProductionProcessLogs
+      summary: Production process logs for a resource
+      tags: [Logs]
+      parameters:
+        - name: resourceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Production logs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LogEntry"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ============================================================
+  #  NOTIFICATIONS  (from Notification Service)
+  # ============================================================
+  /notifications:
+    get:
+      operationId: listNotifications
+      summary: List user's notifications (paginated)
+      tags: [Notifications]
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [alert, approval, quota, deployment, security, system]
+        - name: isRead
+          in: query
+          schema:
+            type: boolean
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Notification list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Notification"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /notifications/unread-count:
+    get:
+      operationId: getUnreadCount
+      summary: Get unread notification count
+      tags: [Notifications]
+      responses:
+        "200":
+          description: Unread count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /notifications/{notificationId}/read:
+    put:
+      operationId: markNotificationRead
+      summary: Mark notification as read
+      tags: [Notifications]
+      parameters:
+        - name: notificationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Marked as read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notification"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /notifications/read-all:
+    put:
+      operationId: markAllNotificationsRead
+      summary: Mark all notifications as read
+      tags: [Notifications]
+      responses:
+        "200":
+          description: All marked as read
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updatedCount:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /notifications/preferences:
+    get:
+      operationId: getNotificationPreferences
+      summary: Get notification preferences
+      tags: [Notifications]
+      responses:
+        "200":
+          description: Notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPreferences"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    put:
+      operationId: updateNotificationPreferences
+      summary: Update notification preferences
+      tags: [Notifications]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationPreferences"
+      responses:
+        "200":
+          description: Preferences updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPreferences"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # --- Admin Notification Endpoints ---
+  /admin/messages:
+    post:
+      operationId: sendAdminMessage
+      summary: Send private message to user (admin)
+      tags: [Notifications Admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminMessageCreate"
+      responses:
+        "201":
+          description: Message sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminMessage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    get:
+      operationId: listAdminMessages
+      summary: List sent messages with read status
+      tags: [Notifications Admin]
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Admin message list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AdminMessage"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    SystemId:
+      name: systemId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, timestamp]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            details:
+              type: object
+
+    # ---- Monitoring Schemas ----
+    MonitoringDashboard:
+      type: object
+      properties:
+        systems:
+          type: array
+          items:
+            type: object
+            properties:
+              systemId:
+                type: string
+                format: uuid
+              name:
+                type: string
+              status:
+                type: string
+                enum: [active, degraded, stopped, failed]
+              healthScore:
+                type: integer
+              errorRate:
+                type: number
+              uptime:
+                type: number
+        activeAlertCount:
+          type: integer
+        tokenUsageToday:
+          type: integer
+          format: int64
+        estimatedCostTodayUsd:
+          type: number
+
+    SystemMetrics:
+      type: object
+      properties:
+        systemId:
+          type: string
+          format: uuid
+        status:
+          type: string
+        healthScore:
+          type: integer
+        errorRate:
+          type: number
+        avgLatencyMs:
+          type: number
+        p95LatencyMs:
+          type: number
+        p99LatencyMs:
+          type: number
+        throughputRpm:
+          type: number
+        tokenUsage:
+          type: object
+          properties:
+            inputTokens:
+              type: integer
+              format: int64
+            outputTokens:
+              type: integer
+              format: int64
+            totalTokens:
+              type: integer
+              format: int64
+        costEstimateUsd:
+          type: number
+        dataPoints:
+          type: array
+          items:
+            type: object
+            properties:
+              timestamp:
+                type: string
+                format: date-time
+              errorRate:
+                type: number
+              latencyMs:
+                type: number
+              throughputRpm:
+                type: number
+
+    TraceDetail:
+      type: object
+      properties:
+        traceId:
+          type: string
+        spans:
+          type: array
+          items:
+            type: object
+            properties:
+              spanId:
+                type: string
+              parentSpanId:
+                type: string
+                nullable: true
+              service:
+                type: string
+              operation:
+                type: string
+              startTime:
+                type: string
+                format: date-time
+              durationMs:
+                type: integer
+              status:
+                type: string
+                enum: [ok, error]
+              metadata:
+                type: object
+
+    Alert:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        systemId:
+          type: string
+          format: uuid
+        metric:
+          type: string
+        operator:
+          type: string
+        threshold:
+          type: number
+        currentValue:
+          type: number
+        severity:
+          type: string
+          enum: [critical, high, medium, low]
+        status:
+          type: string
+          enum: [active, acknowledged, silenced, resolved]
+        triggeredAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    # ---- Log Schemas ----
+    LogEntry:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        level:
+          type: string
+          enum: [DEBUG, INFO, WARN, ERROR]
+        service:
+          type: string
+        traceId:
+          type: string
+          nullable: true
+        spanId:
+          type: string
+          nullable: true
+        userId:
+          type: string
+          format: uuid
+          nullable: true
+        resourceType:
+          type: string
+        resourceId:
+          type: string
+        agentId:
+          type: string
+          nullable: true
+        operation:
+          type: string
+        message:
+          type: string
+        error:
+          type: object
+          nullable: true
+          properties:
+            code:
+              type: string
+            stack:
+              type: string
+        durationMs:
+          type: integer
+          nullable: true
+
+    AggregatedError:
+      type: object
+      properties:
+        errorCode:
+          type: string
+        service:
+          type: string
+        count:
+          type: integer
+        firstSeen:
+          type: string
+          format: date-time
+        lastSeen:
+          type: string
+          format: date-time
+        affectedAgents:
+          type: array
+          items:
+            type: string
+        hasSuggestion:
+          type: boolean
+
+    # ---- Notification Schemas ----
+    Notification:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        category:
+          type: string
+          enum: [alert, approval, quota, deployment, security, system]
+        title:
+          type: string
+        body:
+          type: string
+        actionUrl:
+          type: string
+          nullable: true
+        isRead:
+          type: boolean
+        channelsDelivered:
+          type: array
+          items:
+            type: string
+            enum: [in_app, email, webhook]
+        sourceEvent:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    NotificationPreferences:
+      type: object
+      properties:
+        alert:
+          $ref: "#/components/schemas/ChannelPreference"
+        approval:
+          $ref: "#/components/schemas/ChannelPreference"
+        quota:
+          $ref: "#/components/schemas/ChannelPreference"
+        deployment:
+          $ref: "#/components/schemas/ChannelPreference"
+        security:
+          $ref: "#/components/schemas/ChannelPreference"
+        system:
+          $ref: "#/components/schemas/ChannelPreference"
+
+    ChannelPreference:
+      type: object
+      properties:
+        email:
+          type: boolean
+        webhook:
+          type: boolean
+        webhookUrl:
+          type: string
+          nullable: true
+
+    AdminMessageCreate:
+      type: object
+      required: [toUserId, subject, body]
+      properties:
+        toUserId:
+          type: string
+          format: uuid
+        subject:
+          type: string
+        body:
+          type: string
+        remediationDeadline:
+          type: string
+          format: date
+          nullable: true
+
+    AdminMessage:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        fromAdminId:
+          type: string
+          format: uuid
+        toUserId:
+          type: string
+          format: uuid
+        subject:
+          type: string
+        body:
+          type: string
+        remediationDeadline:
+          type: string
+          format: date
+          nullable: true
+        isRead:
+          type: boolean
+        issueResolved:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time

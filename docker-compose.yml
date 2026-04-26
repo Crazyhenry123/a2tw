@@ -1,0 +1,250 @@
+version: "3.9"
+
+services:
+  # ---------------------------------------------------------------------------
+  # Data Stores
+  # ---------------------------------------------------------------------------
+
+  postgres:  # Aurora PostgreSQL Serverless v2 replacement
+    image: postgres:16
+    ports: ["5432:5432"]
+    environment:
+      POSTGRES_DB: agent2theworld
+      POSTGRES_USER: dev
+      POSTGRES_PASSWORD: devpassword
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-schemas.sql:/docker-entrypoint-initdb.d/01-init-schemas.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dev -d agent2theworld"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:  # ElastiCache Redis replacement
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  dynamodb-local:  # DynamoDB replacement
+    image: amazon/dynamodb-local:latest
+    ports: ["8000:8000"]
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb"]
+    volumes:
+      - dynamodb_data:/home/dynamodblocal/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/shell/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  localstack:  # S3, SQS, SNS, EventBridge, Secrets Manager, KMS
+    image: localstack/localstack:latest
+    ports: ["4566:4566"]
+    environment:
+      SERVICES: s3,sqs,sns,events,secretsmanager,kms,sts
+      DEFAULT_REGION: us-east-1
+      DOCKER_HOST: unix:///var/run/docker.sock
+    volumes:
+      - ./scripts/localstack-init.sh:/etc/localstack/init/ready.d/init.sh
+      - localstack_data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:4566/_localstack/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  opensearch:  # OpenSearch Serverless replacement (optional)
+    image: opensearchproject/opensearch:2.12.0
+    ports: ["9200:9200"]
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    profiles: ["opensearch"]  # Only starts with: docker compose --profile opensearch up
+
+  # ---------------------------------------------------------------------------
+  # Backend Services
+  # ---------------------------------------------------------------------------
+
+  identity:
+    build:
+      context: .
+      args:
+        SERVICE_NAME: identity
+    container_name: a2tw-identity
+    ports: ["8001:8001"]
+    environment:
+      A2TW_SERVICE_PORT: "8001"
+    env_file: [.env]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  credential:
+    build:
+      context: .
+      args:
+        SERVICE_NAME: credential
+    container_name: a2tw-credential
+    ports: ["8002:8002"]
+    environment:
+      A2TW_SERVICE_PORT: "8002"
+    env_file: [.env]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      localstack: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  core-domain:
+    build:
+      context: .
+      args:
+        SERVICE_NAME: core_domain
+    container_name: a2tw-core-domain
+    ports: ["8003:8003"]
+    environment:
+      A2TW_SERVICE_PORT: "8003"
+    env_file: [.env]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      identity: { condition: service_healthy }
+      credential: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  system-generator:
+    build:
+      context: .
+      args:
+        SERVICE_NAME: system_generator
+    container_name: a2tw-system-generator
+    ports: ["8004:8004"]
+    environment:
+      A2TW_SERVICE_PORT: "8004"
+    env_file: [.env]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      core-domain: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  deployment:
+    build:
+      context: .
+      args:
+        SERVICE_NAME: deployment
+    container_name: a2tw-deployment
+    ports: ["8005:8005"]
+    environment:
+      A2TW_SERVICE_PORT: "8005"
+    env_file: [.env]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8005/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  guardrail:
+    build:
+      context: .
+      args:
+        SERVICE_NAME: guardrail
+    container_name: a2tw-guardrail
+    ports: ["8006:8006"]
+    environment:
+      A2TW_SERVICE_PORT: "8006"
+    env_file: [.env]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8006/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  observability:
+    build:
+      context: .
+      args:
+        SERVICE_NAME: observability
+    container_name: a2tw-observability
+    ports: ["8007:8007"]
+    environment:
+      A2TW_SERVICE_PORT: "8007"
+    env_file: [.env]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8007/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  audit-governance:
+    build:
+      context: .
+      args:
+        SERVICE_NAME: audit_governance
+    container_name: a2tw-audit-governance
+    ports: ["8008:8008"]
+    environment:
+      A2TW_SERVICE_PORT: "8008"
+    env_file: [.env]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8008/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  dynamodb_data:
+  localstack_data:

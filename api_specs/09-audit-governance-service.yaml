@@ -1,0 +1,2326 @@
+openapi: "3.1.0"
+info:
+  title: Agent2TheWorld Audit & Governance Service
+  version: "1.0.0"
+  description: |
+    Combined API surface for administrative governance:
+    Admin & Governance Service (usage analytics, AWS permission management,
+    security scanning, compliance scoring, audit configuration),
+    Platform Copilot Service (deferred but included for completeness),
+    and Cost Intelligence & Metering Service (deferred but included).
+
+servers:
+  - url: /api/v1
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ============================================================
+  #  USAGE ANALYTICS  (Admin & Governance — EP-13)
+  # ============================================================
+  /admin/usage/overview:
+    get:
+      operationId: getUsageOverview
+      summary: Global usage dashboard data
+      tags: [Usage Analytics]
+      responses:
+        "200":
+          description: Global usage overview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsageOverview"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/usage/departments/{departmentId}:
+    get:
+      operationId: getDepartmentUsage
+      summary: Department usage detail
+      tags: [Usage Analytics]
+      parameters:
+        - name: departmentId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Department usage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DepartmentUsage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/usage/users/{userId}:
+    get:
+      operationId: getUserUsage
+      summary: Employee usage detail
+      tags: [Usage Analytics]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: User usage detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserUsage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/usage/reports:
+    post:
+      operationId: generateUsageReport
+      summary: Generate usage report (PDF/CSV)
+      tags: [Usage Analytics]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reportType]
+              properties:
+                reportType:
+                  type: string
+                  enum: [monthly_summary, department_allocation, user_consumption]
+                period:
+                  type: string
+                  description: "YYYY-MM format"
+                format:
+                  type: string
+                  enum: [pdf, csv]
+                  default: pdf
+                departmentId:
+                  type: string
+                  nullable: true
+      responses:
+        "202":
+          description: Report generation started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reportId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [generating]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/usage/reports/{reportId}:
+    get:
+      operationId: downloadUsageReport
+      summary: Download generated report
+      tags: [Usage Analytics]
+      parameters:
+        - name: reportId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Report download
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [generating, complete]
+                  downloadUrl:
+                    type: string
+                    nullable: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ============================================================
+  #  AWS PERMISSION MANAGEMENT  (Admin & Governance — EP-14)
+  # ============================================================
+  /admin/aws-permissions:
+    get:
+      operationId: listUserPermissions
+      summary: List all users' permission configurations
+      tags: [AWS Permissions]
+      responses:
+        "200":
+          description: User permission configs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/UserPermissionConfig"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/aws-permissions/templates:
+    get:
+      operationId: listPolicyTemplates
+      summary: List IAM policy templates
+      tags: [AWS Permissions]
+      responses:
+        "200":
+          description: Policy templates
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PolicyTemplate"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createPolicyTemplate
+      summary: Create IAM policy template
+      tags: [AWS Permissions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyTemplateCreate"
+      responses:
+        "201":
+          description: Template created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyTemplate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/aws-permissions/users/{userId}:
+    put:
+      operationId: applyPolicyToUser
+      summary: Apply IAM policy to user
+      tags: [AWS Permissions]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [templateId]
+              properties:
+                templateId:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Policy applied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserPermissionConfig"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/aws-permissions/batch:
+    post:
+      operationId: batchApplyPolicy
+      summary: Batch apply policy by department or role
+      tags: [AWS Permissions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [templateId, scope]
+              properties:
+                templateId:
+                  type: string
+                  format: uuid
+                scope:
+                  type: object
+                  properties:
+                    department:
+                      type: string
+                    role:
+                      type: string
+      responses:
+        "200":
+          description: Batch result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  succeeded:
+                    type: integer
+                  failed:
+                    type: integer
+                  errors:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        userId:
+                          type: string
+                        error:
+                          type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/aws-permissions/rollback/{changeId}:
+    post:
+      operationId: rollbackPolicyChange
+      summary: Rollback a policy change
+      tags: [AWS Permissions]
+      parameters:
+        - name: changeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Policy rolled back
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [rolled_back]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/aws-permissions/recommendations/{userId}:
+    get:
+      operationId: getLeastPrivilegeRecommendation
+      summary: Least-privilege recommendation for a user
+      tags: [AWS Permissions]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Least-privilege recommendation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionRecommendation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/aws-permissions/requests:
+    get:
+      operationId: listPermissionRequests
+      summary: List pending permission expansion requests
+      tags: [AWS Permissions]
+      responses:
+        "200":
+          description: Pending requests
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PermissionRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/aws-permissions/requests/{requestId}:
+    post:
+      operationId: reviewPermissionRequest
+      summary: Approve or reject permission request
+      tags: [AWS Permissions]
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [approved, rejected]
+                comment:
+                  type: string
+      responses:
+        "200":
+          description: Request reviewed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /aws-permissions/request:
+    post:
+      operationId: submitPermissionRequest
+      summary: User submits permission expansion request
+      tags: [AWS Permissions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [justification, requestedPermissions]
+              properties:
+                justification:
+                  type: string
+                requestedPermissions:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "201":
+          description: Request submitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ============================================================
+  #  AUDIT CONFIGURATION  (Admin & Governance)
+  # ============================================================
+  /admin/audit/config:
+    get:
+      operationId: getAuditConfigs
+      summary: Get all audit configs (global + overrides)
+      tags: [Audit Config]
+      responses:
+        "200":
+          description: Audit configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditConfig"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/audit/config/global:
+    put:
+      operationId: setGlobalAuditLevel
+      summary: Set global audit level
+      tags: [Audit Config]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [level]
+              properties:
+                level:
+                  type: string
+                  enum: [minimal, standard, detailed, comprehensive]
+      responses:
+        "200":
+          description: Global audit level set
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditConfig"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/audit/config/department/{departmentId}:
+    put:
+      operationId: setDepartmentAuditLevel
+      summary: Set department audit level override
+      tags: [Audit Config]
+      parameters:
+        - name: departmentId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [level]
+              properties:
+                level:
+                  type: string
+                  enum: [minimal, standard, detailed, comprehensive]
+      responses:
+        "200":
+          description: Department override set
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    delete:
+      operationId: removeDepartmentAuditOverride
+      summary: Remove department override (inherit global)
+      tags: [Audit Config]
+      parameters:
+        - name: departmentId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Override removed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/audit/config/user/{userId}:
+    put:
+      operationId: setUserAuditLevel
+      summary: Set user audit level override
+      tags: [Audit Config]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [level]
+              properties:
+                level:
+                  type: string
+                  enum: [minimal, standard, detailed, comprehensive]
+      responses:
+        "200":
+          description: User override set
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    delete:
+      operationId: removeUserAuditOverride
+      summary: Remove user override (inherit dept/global)
+      tags: [Audit Config]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "204":
+          description: Override removed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/audit/config/cost-estimate:
+    get:
+      operationId: getAuditCostEstimate
+      summary: Estimate monthly cost for current audit config
+      tags: [Audit Config]
+      responses:
+        "200":
+          description: Cost estimate
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  estimatedMonthlyCostUsd:
+                    type: number
+                  breakdown:
+                    type: object
+                    properties:
+                      storage:
+                        type: number
+                      compute:
+                        type: number
+                      queryEngine:
+                        type: number
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/audit/config/query-engine:
+    put:
+      operationId: toggleQueryEngine
+      summary: Toggle batch (Athena) vs real-time (OpenSearch) query mode
+      tags: [Audit Config]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  type: string
+                  enum: [batch, realtime]
+      responses:
+        "200":
+          description: Query engine toggled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode:
+                    type: string
+                    enum: [batch, realtime]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  # ============================================================
+  #  SECURITY SCANNING  (Admin & Governance — EP-15)
+  # ============================================================
+  /admin/security/scans:
+    get:
+      operationId: listSecurityScans
+      summary: List scan history
+      tags: [Security]
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Scan history
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SecurityScan"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: triggerSecurityScan
+      summary: Trigger manual security scan
+      tags: [Security]
+      responses:
+        "202":
+          description: Scan triggered
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scanId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [running]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/security/scans/{scanId}:
+    get:
+      operationId: getSecurityScanResults
+      summary: Get scan results
+      tags: [Security]
+      parameters:
+        - name: scanId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Scan results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityScan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/security/alerts:
+    get:
+      operationId: listSecurityAlerts
+      summary: List security alerts
+      tags: [Security]
+      parameters:
+        - name: severity
+          in: query
+          schema:
+            type: string
+            enum: [HIGH, MEDIUM, LOW]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, investigating, resolved, dismissed]
+      responses:
+        "200":
+          description: Security alerts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SecurityAlert"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/security/alerts/{alertId}:
+    put:
+      operationId: updateSecurityAlert
+      summary: Update security alert status
+      tags: [Security]
+      parameters:
+        - name: alertId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [investigating, resolved, dismissed]
+                comment:
+                  type: string
+      responses:
+        "200":
+          description: Alert updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityAlert"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/security/scores:
+    get:
+      operationId: getComplianceScores
+      summary: Compliance scores overview
+      tags: [Security]
+      responses:
+        "200":
+          description: Compliance scores
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orgScore:
+                    type: number
+                  orgLabel:
+                    type: string
+                    enum: [Excellent, Good, "Needs Improvement", "High Risk"]
+                  departments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        department:
+                          type: string
+                        score:
+                          type: number
+                        label:
+                          type: string
+                        userCount:
+                          type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/security/scores/{userId}:
+    get:
+      operationId: getUserComplianceScore
+      summary: User compliance score detail
+      tags: [Security]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: User compliance detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComplianceScoreDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ============================================================
+  #  COST INTELLIGENCE  (Deferred — included for completeness)
+  # ============================================================
+  /cost/my/summary:
+    get:
+      operationId: getMyCostSummary
+      summary: Current user's cost summary
+      tags: [Cost Intelligence]
+      parameters:
+        - name: period
+          in: query
+          schema:
+            type: string
+            description: "YYYY-MM format, default current month"
+      responses:
+        "200":
+          description: Cost summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /cost/my/breakdown:
+    get:
+      operationId: getMyCostBreakdown
+      summary: Breakdown by agent, MOB, workspace, model
+      tags: [Cost Intelligence]
+      parameters:
+        - name: dimension
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [agent, mob, workspace, model]
+        - name: period
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Cost breakdown
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CostBreakdownItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /cost/my/trend:
+    get:
+      operationId: getMyCostTrend
+      summary: Daily/weekly/monthly cost trend
+      tags: [Cost Intelligence]
+      parameters:
+        - name: granularity
+          in: query
+          schema:
+            type: string
+            enum: [daily, weekly, monthly]
+            default: daily
+        - name: period
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Cost trend data
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    date:
+                      type: string
+                    costUsd:
+                      type: number
+                    tokens:
+                      type: integer
+                      format: int64
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /cost/my/forecast:
+    get:
+      operationId: getMyCostForecast
+      summary: Projected month-end cost
+      tags: [Cost Intelligence]
+      responses:
+        "200":
+          description: Cost forecast
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostForecast"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /cost/my/budget:
+    get:
+      operationId: getMyBudgetStatus
+      summary: User's budget status and remaining
+      tags: [Cost Intelligence]
+      responses:
+        "200":
+          description: Budget status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  budgetAmountUsd:
+                    type: number
+                  currentSpendUsd:
+                    type: number
+                  remainingUsd:
+                    type: number
+                  utilizationPercent:
+                    type: number
+                  period:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /cost/my/agents/{agentId}:
+    get:
+      operationId: getMyAgentCost
+      summary: Cost detail for a specific agent
+      tags: [Cost Intelligence]
+      parameters:
+        - name: agentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Agent cost detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /cost/my/workspaces/{workspaceId}:
+    get:
+      operationId: getMyWorkspaceCost
+      summary: Cost detail for a specific workspace
+      tags: [Cost Intelligence]
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Workspace cost detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /cost/my/invocations:
+    get:
+      operationId: getMyInvocations
+      summary: Raw invocation-level cost log
+      tags: [Cost Intelligence]
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Invocation cost log
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CostInvocation"
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # --- Admin Cost Endpoints ---
+  /admin/cost/org/summary:
+    get:
+      operationId: getOrgCostSummary
+      summary: Organization-wide cost summary
+      tags: [Cost Intelligence Admin]
+      parameters:
+        - name: period
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Org cost summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/cost/org/breakdown:
+    get:
+      operationId: getOrgCostBreakdown
+      summary: Org breakdown by department, model, cost category
+      tags: [Cost Intelligence Admin]
+      parameters:
+        - name: dimension
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [department, model, category]
+      responses:
+        "200":
+          description: Org breakdown
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CostBreakdownItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/cost/org/trend:
+    get:
+      operationId: getOrgCostTrend
+      summary: Org-level cost trend
+      tags: [Cost Intelligence Admin]
+      parameters:
+        - name: granularity
+          in: query
+          schema:
+            type: string
+            enum: [daily, weekly, monthly]
+            default: daily
+      responses:
+        "200":
+          description: Org cost trend
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    date:
+                      type: string
+                    costUsd:
+                      type: number
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/cost/departments:
+    get:
+      operationId: listDepartmentCosts
+      summary: All departments with cost summary
+      tags: [Cost Intelligence Admin]
+      responses:
+        "200":
+          description: Department cost list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    departmentId:
+                      type: string
+                    departmentName:
+                      type: string
+                    costUsd:
+                      type: number
+                    userCount:
+                      type: integer
+                    trend:
+                      type: string
+                      enum: [increasing, stable, decreasing]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/cost/departments/{departmentId}:
+    get:
+      operationId: getDepartmentCostDetail
+      summary: Department cost detail with user breakdown
+      tags: [Cost Intelligence Admin]
+      parameters:
+        - name: departmentId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Department cost detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  department:
+                    type: string
+                  totalCostUsd:
+                    type: number
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        userId:
+                          type: string
+                        userName:
+                          type: string
+                        costUsd:
+                          type: number
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/cost/top-consumers:
+    get:
+      operationId: getTopConsumers
+      summary: Top N users/agents/systems by cost
+      tags: [Cost Intelligence Admin]
+      parameters:
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [user, agent, system]
+            default: user
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 10
+      responses:
+        "200":
+          description: Top consumers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    name:
+                      type: string
+                    type:
+                      type: string
+                    costUsd:
+                      type: number
+                    trend:
+                      type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/cost/anomalies:
+    get:
+      operationId: getCostAnomalies
+      summary: Cost anomalies (unusual spikes)
+      tags: [Cost Intelligence Admin]
+      responses:
+        "200":
+          description: Cost anomalies
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    entityId:
+                      type: string
+                    entityName:
+                      type: string
+                    entityType:
+                      type: string
+                    normalCostUsd:
+                      type: number
+                    actualCostUsd:
+                      type: number
+                    percentIncrease:
+                      type: number
+                    detectedAt:
+                      type: string
+                      format: date-time
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/cost/forecast:
+    get:
+      operationId: getOrgCostForecast
+      summary: Org/dept/user projected costs
+      tags: [Cost Intelligence Admin]
+      parameters:
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [org, department, user]
+            default: org
+        - name: scopeId
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Cost forecast
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostForecast"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/cost/reports:
+    post:
+      operationId: generateCostReport
+      summary: Generate cost report (PDF/CSV)
+      tags: [Cost Intelligence Admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reportType]
+              properties:
+                reportType:
+                  type: string
+                  enum: [org_monthly, department_allocation, model_usage, budget_variance, anomaly_summary, chargeback]
+                period:
+                  type: string
+                format:
+                  type: string
+                  enum: [pdf, csv]
+                  default: pdf
+      responses:
+        "202":
+          description: Report generation started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reportId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [generating]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/cost/reports/{reportId}:
+    get:
+      operationId: downloadCostReport
+      summary: Download generated cost report
+      tags: [Cost Intelligence Admin]
+      parameters:
+        - name: reportId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Report download
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [generating, complete]
+                  downloadUrl:
+                    type: string
+                    nullable: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # --- Budget Management ---
+  /admin/cost/budgets:
+    get:
+      operationId: listBudgets
+      summary: List all budgets
+      tags: [Cost Budgets]
+      responses:
+        "200":
+          description: Budget list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Budget"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createBudget
+      summary: Create budget (org/dept/user scope)
+      tags: [Cost Budgets]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BudgetCreate"
+      responses:
+        "201":
+          description: Budget created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Budget"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/cost/budgets/{budgetId}:
+    put:
+      operationId: updateBudget
+      summary: Update budget
+      tags: [Cost Budgets]
+      parameters:
+        - name: budgetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BudgetUpdate"
+      responses:
+        "200":
+          description: Budget updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Budget"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteBudget
+      summary: Remove budget
+      tags: [Cost Budgets]
+      parameters:
+        - name: budgetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Budget deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/cost/budgets/status:
+    get:
+      operationId: getBudgetUtilization
+      summary: Budget utilization dashboard
+      tags: [Cost Budgets]
+      responses:
+        "200":
+          description: Budget utilization
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    budgetId:
+                      type: string
+                      format: uuid
+                    scopeType:
+                      type: string
+                    scopeName:
+                      type: string
+                    budgetAmountUsd:
+                      type: number
+                    currentSpendUsd:
+                      type: number
+                    utilizationPercent:
+                      type: number
+                    status:
+                      type: string
+                      enum: [within_budget, approaching, exceeded]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  # --- Pricing Management ---
+  /admin/cost/pricing:
+    get:
+      operationId: getPricingTable
+      summary: Current pricing table
+      tags: [Cost Pricing]
+      responses:
+        "200":
+          description: Pricing table
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PricingEntry"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      operationId: updatePricingTable
+      summary: Update pricing (when AWS updates rates)
+      tags: [Cost Pricing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/PricingEntry"
+      responses:
+        "200":
+          description: Pricing updated
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PricingEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  # ============================================================
+  #  PLATFORM COPILOT  (Deferred — included for completeness)
+  # ============================================================
+  /copilot/sessions:
+    post:
+      operationId: startCopilotSession
+      summary: Start new Copilot conversation session
+      tags: [Platform Copilot]
+      responses:
+        "201":
+          description: Session started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CopilotSession"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    get:
+      operationId: listCopilotSessions
+      summary: List user's recent Copilot sessions
+      tags: [Platform Copilot]
+      responses:
+        "200":
+          description: Session list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CopilotSession"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /copilot/sessions/{sessionId}:
+    get:
+      operationId: getCopilotSession
+      summary: Get Copilot session history
+      tags: [Platform Copilot]
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Session history
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CopilotSession"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteCopilotSession
+      summary: Delete Copilot session
+      tags: [Platform Copilot]
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Session deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /copilot/sessions/{sessionId}/message:
+    post:
+      operationId: sendCopilotMessage
+      summary: Send message to Copilot (streamed response via WebSocket)
+      tags: [Platform Copilot]
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
+                uiContext:
+                  type: object
+                  properties:
+                    currentPage:
+                      type: string
+                    currentWorkspaceId:
+                      type: string
+                      format: uuid
+                    currentEntityId:
+                      type: string
+                      format: uuid
+                    currentEntityType:
+                      type: string
+      responses:
+        "200":
+          description: Message accepted, response streaming via WebSocket
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [processing]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /copilot/sessions/{sessionId}/handoff:
+    post:
+      operationId: handoffToGenerator
+      summary: Hand off Copilot session to System Generator
+      tags: [Platform Copilot]
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspaceId]
+              properties:
+                workspaceId:
+                  type: string
+                  format: uuid
+                workDescription:
+                  type: string
+      responses:
+        "200":
+          description: Handoff completed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  generationSessionId:
+                    type: string
+                    format: uuid
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, timestamp]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            details:
+              type: object
+
+    # ---- Usage Schemas ----
+    UsageOverview:
+      type: object
+      properties:
+        totalUsers:
+          type: integer
+        activeUsers30d:
+          type: integer
+        totalAgents:
+          type: integer
+        totalDeployedSystems:
+          type: integer
+        totalTokensMonth:
+          type: integer
+          format: int64
+        totalCostMonthUsd:
+          type: number
+        departments:
+          type: array
+          items:
+            type: object
+            properties:
+              department:
+                type: string
+              userCount:
+                type: integer
+              agentCount:
+                type: integer
+              costUsd:
+                type: number
+
+    DepartmentUsage:
+      type: object
+      properties:
+        departmentId:
+          type: string
+        departmentName:
+          type: string
+        userCount:
+          type: integer
+        users:
+          type: array
+          items:
+            type: object
+            properties:
+              userId:
+                type: string
+                format: uuid
+              displayName:
+                type: string
+              agentCount:
+                type: integer
+              deployedSystems:
+                type: integer
+              tokensUsed:
+                type: integer
+                format: int64
+              costUsd:
+                type: number
+
+    UserUsage:
+      type: object
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        department:
+          type: string
+        agents:
+          type: integer
+        mobs:
+          type: integer
+        workspaces:
+          type: integer
+        deployedSystems:
+          type: integer
+        tokensUsed:
+          type: integer
+          format: int64
+        costUsd:
+          type: number
+        lastActiveAt:
+          type: string
+          format: date-time
+
+    # ---- Permission Schemas ----
+    UserPermissionConfig:
+      type: object
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        currentTemplateId:
+          type: string
+          format: uuid
+          nullable: true
+        currentTemplateName:
+          type: string
+          nullable: true
+        lastUpdatedAt:
+          type: string
+          format: date-time
+
+    PolicyTemplate:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        policy:
+          type: object
+          description: IAM policy document
+        createdAt:
+          type: string
+          format: date-time
+
+    PolicyTemplateCreate:
+      type: object
+      required: [name, policy]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        policy:
+          type: object
+
+    PermissionRecommendation:
+      type: object
+      properties:
+        userId:
+          type: string
+          format: uuid
+        currentPolicy:
+          type: object
+        recommendedPolicy:
+          type: object
+        excessPermissions:
+          type: array
+          items:
+            type: string
+        impactAssessment:
+          type: string
+
+    PermissionRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        justification:
+          type: string
+        requestedPermissions:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [pending, approved, rejected]
+        reviewerComment:
+          type: string
+          nullable: true
+        submittedAt:
+          type: string
+          format: date-time
+        reviewedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    # ---- Audit Config Schemas ----
+    AuditConfig:
+      type: object
+      properties:
+        globalLevel:
+          type: string
+          enum: [minimal, standard, detailed, comprehensive]
+        departmentOverrides:
+          type: array
+          items:
+            type: object
+            properties:
+              departmentId:
+                type: string
+              level:
+                type: string
+                enum: [minimal, standard, detailed, comprehensive]
+        userOverrides:
+          type: array
+          items:
+            type: object
+            properties:
+              userId:
+                type: string
+                format: uuid
+              level:
+                type: string
+                enum: [minimal, standard, detailed, comprehensive]
+        queryEngineMode:
+          type: string
+          enum: [batch, realtime]
+
+    # ---- Security Schemas ----
+    SecurityScan:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [running, completed, failed]
+        startedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+        totalUsers:
+          type: integer
+        findings:
+          type: object
+          properties:
+            high:
+              type: integer
+            medium:
+              type: integer
+            low:
+              type: integer
+            compliant:
+              type: integer
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              userId:
+                type: string
+                format: uuid
+              rule:
+                type: string
+              severity:
+                type: string
+                enum: [HIGH, MEDIUM, LOW]
+              description:
+                type: string
+
+    SecurityAlert:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        severity:
+          type: string
+          enum: [HIGH, MEDIUM, LOW]
+        rule:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum: [open, investigating, resolved, dismissed]
+        detectedAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    ComplianceScoreDetail:
+      type: object
+      properties:
+        userId:
+          type: string
+          format: uuid
+        overallScore:
+          type: number
+        label:
+          type: string
+          enum: [Excellent, Good, "Needs Improvement", "High Risk"]
+        dimensions:
+          type: object
+          properties:
+            harnessCompleteness:
+              type: number
+            guardrailEnablement:
+              type: number
+            credentialCompliance:
+              type: number
+            incidentScore:
+              type: number
+            remediationTimeliness:
+              type: number
+        findings:
+          type: array
+          items:
+            type: object
+            properties:
+              rule:
+                type: string
+              severity:
+                type: string
+              detail:
+                type: string
+
+    # ---- Cost Schemas ----
+    CostSummary:
+      type: object
+      properties:
+        period:
+          type: string
+        totalCostUsd:
+          type: number
+        totalTokens:
+          type: integer
+          format: int64
+        invocationCount:
+          type: integer
+        breakdown:
+          type: object
+          properties:
+            aiModel:
+              type: number
+            platform:
+              type: number
+            storage:
+              type: number
+
+    CostBreakdownItem:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        costUsd:
+          type: number
+        tokens:
+          type: integer
+          format: int64
+        percentOfTotal:
+          type: number
+
+    CostForecast:
+      type: object
+      properties:
+        projectedMonthEndUsd:
+          type: number
+        confidenceInterval:
+          type: object
+          properties:
+            low:
+              type: number
+            high:
+              type: number
+        trend:
+          type: string
+          enum: [increasing, stable, decreasing]
+        percentChangeVsLastMonth:
+          type: number
+        topDriver:
+          type: string
+        recommendation:
+          type: string
+          nullable: true
+
+    CostInvocation:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        agentId:
+          type: string
+          format: uuid
+        agentName:
+          type: string
+        modelId:
+          type: string
+        inputTokens:
+          type: integer
+        outputTokens:
+          type: integer
+        costUsd:
+          type: number
+
+    Budget:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        scopeType:
+          type: string
+          enum: [organization, department, user]
+        scopeId:
+          type: string
+        periodType:
+          type: string
+          enum: [monthly, quarterly, annual]
+        budgetAmountUsd:
+          type: number
+        alertThresholds:
+          type: array
+          items:
+            type: integer
+        currentSpendUsd:
+          type: number
+        currentPeriod:
+          type: string
+        status:
+          type: string
+          enum: [active, paused]
+        createdAt:
+          type: string
+          format: date-time
+
+    BudgetCreate:
+      type: object
+      required: [scopeType, scopeId, periodType, budgetAmountUsd]
+      properties:
+        scopeType:
+          type: string
+          enum: [organization, department, user]
+        scopeId:
+          type: string
+        periodType:
+          type: string
+          enum: [monthly, quarterly, annual]
+        budgetAmountUsd:
+          type: number
+        alertThresholds:
+          type: array
+          items:
+            type: integer
+          default: [50, 80, 90, 100, 120]
+
+    BudgetUpdate:
+      type: object
+      properties:
+        budgetAmountUsd:
+          type: number
+        alertThresholds:
+          type: array
+          items:
+            type: integer
+        status:
+          type: string
+          enum: [active, paused]
+
+    PricingEntry:
+      type: object
+      properties:
+        modelId:
+          type: string
+        effectiveFrom:
+          type: string
+          format: date
+        inputPricePer1kTokens:
+          type: number
+        outputPricePer1kTokens:
+          type: number
+        notes:
+          type: string
+          nullable: true
+
+    # ---- Copilot Schemas ----
+    CopilotSession:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [active, completed, handed_off]
+        messages:
+          type: array
+          items:
+            type: object
+            properties:
+              role:
+                type: string
+                enum: [user, assistant]
+              content:
+                type: string
+              timestamp:
+                type: string
+                format: date-time
+        handoffTarget:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time

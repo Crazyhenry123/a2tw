@@ -1,0 +1,159 @@
+name: Build & Deploy
+
+on:
+  push:
+    branches: [dev, staging, main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "dev"
+        type: choice
+        options: [dev, staging, prod]
+
+permissions:
+  id-token: write   # OIDC
+  contents: read
+
+env:
+  AWS_REGION: us-west-2
+
+jobs:
+  determine-env:
+    name: Determine environment
+    runs-on: ubuntu-latest
+    outputs:
+      env_name: ${{ steps.env.outputs.env_name }}
+    steps:
+      - id: env
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "env_name=${{ inputs.environment }}" >> $GITHUB_OUTPUT
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "env_name=prod" >> $GITHUB_OUTPUT
+          elif [ "${{ github.ref }}" = "refs/heads/staging" ]; then
+            echo "env_name=staging" >> $GITHUB_OUTPUT
+          else
+            echo "env_name=dev" >> $GITHUB_OUTPUT
+          fi
+
+  build:
+    name: Build via CodeBuild
+    runs-on: ubuntu-latest
+    needs: determine-env
+    environment: ${{ needs.determine-env.outputs.env_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Trigger CodeBuild
+        id: codebuild
+        run: |
+          ENV_NAME="${{ needs.determine-env.outputs.env_name }}"
+          COMMIT_SHA="${{ github.sha }}"
+          SHORT_SHA="${COMMIT_SHA:0:8}"
+
+          BUILD_ID=$(aws codebuild start-build \
+            --project-name a2tw-service-build \
+            --source-version "$COMMIT_SHA" \
+            --environment-variables-override \
+              "name=ENV_NAME,value=$ENV_NAME,type=PLAINTEXT" \
+              "name=IMAGE_TAG,value=$ENV_NAME-$SHORT_SHA,type=PLAINTEXT" \
+            --query 'build.id' --output text)
+
+          echo "build_id=$BUILD_ID" >> $GITHUB_OUTPUT
+          echo "Started CodeBuild: $BUILD_ID"
+
+      - name: Wait for CodeBuild
+        run: |
+          BUILD_ID="${{ steps.codebuild.outputs.build_id }}"
+          echo "Waiting for build $BUILD_ID..."
+
+          while true; do
+            STATUS=$(aws codebuild batch-get-builds --ids "$BUILD_ID" \
+              --query 'builds[0].buildStatus' --output text)
+
+            echo "Status: $STATUS"
+            case $STATUS in
+              SUCCEEDED) echo "Build succeeded!"; break ;;
+              FAILED|FAULT|TIMED_OUT|STOPPED)
+                echo "Build failed with status: $STATUS"
+                exit 1
+                ;;
+              *) sleep 15 ;;
+            esac
+          done
+
+  deploy:
+    name: Deploy to ECS
+    runs-on: ubuntu-latest
+    needs: [determine-env, build]
+    environment: ${{ needs.determine-env.outputs.env_name }}
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy services
+        run: |
+          ENV_NAME="${{ needs.determine-env.outputs.env_name }}"
+          CLUSTER="a2tw-${ENV_NAME}"
+
+          SERVICES=(
+            identity
+            credential
+            core-domain
+            system-generator
+            deployment
+            guardrail
+            observability
+            audit-governance
+          )
+
+          for svc in "${SERVICES[@]}"; do
+            echo "Deploying $svc..."
+            aws ecs update-service \
+              --cluster "$CLUSTER" \
+              --service "$svc" \
+              --force-new-deployment \
+              --no-cli-pager
+          done
+
+      - name: Wait for stability
+        run: |
+          ENV_NAME="${{ needs.determine-env.outputs.env_name }}"
+          CLUSTER="a2tw-${ENV_NAME}"
+
+          echo "Waiting for all services to stabilize..."
+          aws ecs wait services-stable \
+            --cluster "$CLUSTER" \
+            --services identity credential core-domain system-generator \
+                       deployment guardrail observability audit-governance
+          echo "All services stable."
+
+      - name: Smoke test
+        run: |
+          ENV_NAME="${{ needs.determine-env.outputs.env_name }}"
+
+          ALB_DNS=$(aws cloudformation describe-stacks \
+            --stack-name "A2TW-${ENV_NAME}-ECS" \
+            --query 'Stacks[0].Outputs[?OutputKey==`AlbDnsName`].OutputValue' \
+            --output text)
+
+          echo "ALB: $ALB_DNS"
+
+          STATUS=$(curl -sf -o /dev/null -w "%{http_code}" "http://${ALB_DNS}/health" || echo "000")
+          if [ "$STATUS" = "200" ]; then
+            echo "Health check passed!"
+          else
+            echo "Health check failed with status: $STATUS"
+            exit 1
+          fi

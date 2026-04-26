@@ -1,0 +1,583 @@
+openapi: "3.1.0"
+info:
+  title: Agent2TheWorld System Generator Service
+  version: "1.0.0"
+  description: |
+    Hosts the Expert Agent that analyzes Workspace resources and generates
+    optimal multi-agent system designs. Orchestrates LLM interactions to
+    produce deployable AI system specifications via multi-turn refinement.
+
+servers:
+  - url: /api/v1
+
+security:
+  - bearerAuth: []
+
+paths:
+  # --- Expert Agent ---
+  /workspaces/{workspaceId}/expert-agent:
+    get:
+      operationId: getExpertAgentConfig
+      summary: Get expert agent configuration for workspace
+      tags: [Expert Agent]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: Expert agent config
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpertAgentConfig"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: configureExpertAgent
+      summary: Configure expert agent
+      tags: [Expert Agent]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExpertAgentConfigUpdate"
+      responses:
+        "200":
+          description: Expert agent configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpertAgentConfig"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # --- Generation Sessions ---
+  /generator/sessions:
+    post:
+      operationId: startGenerationSession
+      summary: Start a generation session (chat)
+      tags: [Generation Sessions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspaceId]
+              properties:
+                workspaceId:
+                  type: string
+                  format: uuid
+                initialMessage:
+                  type: string
+                  description: Optional first message to kick off generation
+      responses:
+        "201":
+          description: Session started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenerationSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /generator/sessions/{sessionId}:
+    get:
+      operationId: getGenerationSession
+      summary: Get session state and progress
+      tags: [Generation Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: Session state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenerationSession"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /generator/sessions/{sessionId}/message:
+    post:
+      operationId: sendSessionMessage
+      summary: Send message for multi-turn refinement
+      description: |
+        Sends a user message to the Expert Agent. The response is
+        streamed via the WebSocket channel `generation:{sessionId}`.
+      tags: [Generation Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
+      responses:
+        "200":
+          description: Message accepted, response streaming via WebSocket
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [processing]
+                  proposalId:
+                    type: string
+                    format: uuid
+                    nullable: true
+                    description: Set when a proposal is generated
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # --- Proposals ---
+  /generator/proposals/{proposalId}:
+    get:
+      operationId: getProposal
+      summary: Get proposal detail
+      tags: [Proposals]
+      parameters:
+        - $ref: "#/components/parameters/ProposalId"
+      responses:
+        "200":
+          description: Proposal detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemProposal"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: finetuneProposal
+      summary: Fine-tune proposal with manual edits
+      tags: [Proposals]
+      parameters:
+        - $ref: "#/components/parameters/ProposalId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                architecture:
+                  type: object
+                  description: Partial topology graph updates
+                orchestrationPlan:
+                  type: object
+                  description: Partial orchestration plan updates
+      responses:
+        "200":
+          description: Proposal updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemProposal"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Proposal is already confirmed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /generator/proposals/{proposalId}/confirm:
+    post:
+      operationId: confirmProposal
+      summary: Lock and confirm proposal
+      tags: [Proposals]
+      parameters:
+        - $ref: "#/components/parameters/ProposalId"
+      responses:
+        "200":
+          description: Proposal confirmed and locked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemProposal"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Proposal is already confirmed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /generator/proposals/{proposalId}/export:
+    post:
+      operationId: exportProposal
+      summary: Export proposal as JSON/YAML
+      tags: [Proposals]
+      parameters:
+        - $ref: "#/components/parameters/ProposalId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                format:
+                  type: string
+                  enum: [json, yaml]
+                  default: json
+      responses:
+        "200":
+          description: Exported spec
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  downloadUrl:
+                    type: string
+                    description: Pre-signed S3 URL for download
+                  format:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /generator/proposals/{proposalId}/build:
+    post:
+      operationId: triggerBuild
+      summary: Trigger build pipeline from confirmed proposal
+      tags: [Proposals]
+      parameters:
+        - $ref: "#/components/parameters/ProposalId"
+      responses:
+        "202":
+          description: Build triggered
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deploymentId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [building]
+        "400":
+          description: Proposal not confirmed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /generator/proposals/{proposalId}/iterate:
+    post:
+      operationId: iterateProposal
+      summary: Create new version from existing proposal
+      tags: [Proposals]
+      parameters:
+        - $ref: "#/components/parameters/ProposalId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                feedback:
+                  type: string
+                  description: User feedback for the iteration
+      responses:
+        "201":
+          description: New proposal version created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemProposal"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ProposalId:
+      name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, timestamp]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            details:
+              type: object
+
+    ExpertAgentConfig:
+      type: object
+      properties:
+        workspaceId:
+          type: string
+          format: uuid
+        modelId:
+          type: string
+        systemPrompt:
+          type: string
+        resourceScope:
+          type: object
+          properties:
+            mobIds:
+              type: array
+              items:
+                type: string
+                format: uuid
+            kbIds:
+              type: array
+              items:
+                type: string
+                format: uuid
+            toolScopes:
+              type: array
+              items:
+                type: string
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 1
+        maxTokens:
+          type: integer
+
+    ExpertAgentConfigUpdate:
+      type: object
+      properties:
+        modelId:
+          type: string
+        systemPrompt:
+          type: string
+        resourceScope:
+          type: object
+          properties:
+            mobIds:
+              type: array
+              items:
+                type: string
+                format: uuid
+            kbIds:
+              type: array
+              items:
+                type: string
+                format: uuid
+            toolScopes:
+              type: array
+              items:
+                type: string
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 1
+        maxTokens:
+          type: integer
+
+    GenerationSession:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        workspaceId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [active, completed, abandoned]
+        messages:
+          type: array
+          items:
+            type: object
+            properties:
+              role:
+                type: string
+                enum: [user, assistant]
+              content:
+                type: string
+              timestamp:
+                type: string
+                format: date-time
+        proposalId:
+          type: string
+          format: uuid
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    SystemProposal:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        workspaceId:
+          type: string
+          format: uuid
+        sessionId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+        parentVersionId:
+          type: string
+          format: uuid
+          nullable: true
+        systemType:
+          type: string
+          enum: [multi_agent, workflow, hybrid]
+        architecture:
+          type: object
+          description: "Topology graph: nodes, edges, groups"
+          properties:
+            nodes:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  type:
+                    type: string
+                  label:
+                    type: string
+                  config:
+                    type: object
+            edges:
+              type: array
+              items:
+                type: object
+                properties:
+                  source:
+                    type: string
+                  target:
+                    type: string
+                  label:
+                    type: string
+        orchestrationPlan:
+          type: object
+          description: MOB assignments and I/O definitions per stage
+        resourceEstimate:
+          type: object
+          properties:
+            estimatedTokens:
+              type: integer
+            estimatedExecutionTimeMs:
+              type: integer
+            estimatedTools:
+              type: array
+              items:
+                type: string
+            estimatedCostUsd:
+              type: number
+        status:
+          type: string
+          enum: [draft, confirmed, building, deployed, failed]
+        specS3Key:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        confirmedAt:
+          type: string
+          format: date-time
+          nullable: true

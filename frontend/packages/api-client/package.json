@@ -1,0 +1,14 @@
+{
+  "name": "@a2tw/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "dependencies": {
+    "axios": "^1.7.9",
+    "@tanstack/react-query": "^5.64.2"
+  },
+  "peerDependencies": {
+    "react": "^18.0.0"
+  }
+}
