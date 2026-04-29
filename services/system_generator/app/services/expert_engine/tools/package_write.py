@@ -115,6 +115,13 @@ def _deployment_base_url() -> str:
     )
 
 
+def _governance_base_url() -> str:
+    """Audit-governance service URL (hosts the escalation inbox)."""
+    return getattr(
+        settings, "audit_governance_service_url", "http://localhost:8008",
+    )
+
+
 async def _deployment_get(ctx: ToolContext, path: str) -> httpx.Response:
     """GET on the deployment service with the request-scoped auth."""
     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -250,6 +257,46 @@ async def get_validator_findings(ctx: ToolContext) -> dict:
         "ok": True,
         "count": len(errors),
         "errors": errors,
+    }
+
+
+async def get_verification_findings(ctx: ToolContext) -> dict:
+    """Return failing probes from the latest sandbox verification.
+
+    Reads GET /packages/{id}/verify (the same endpoint the UI polls).
+    Returns ``{ok, count, failing_probes: [{name, exit_code, stderr, stdout}]}``.
+    When the latest verification row is stale (content_hash doesn't match
+    the current package), ``stale=True`` so the agent knows its fix has
+    not yet been re-verified.
+    """
+    resp = await _deployment_get(
+        ctx, f"/api/v1/packages/{ctx.package_id}/verify",
+    )
+    if resp.status_code != 200:
+        return {
+            "ok": False,
+            "error": f"GET /packages/{ctx.package_id}/verify failed",
+            "status": resp.status_code,
+        }
+    body = resp.json()
+    if not body.get("exists"):
+        return {"ok": True, "count": 0, "failing_probes": [], "stale": False}
+    probes = body.get("probes") or []
+    failing = [p for p in probes if not p.get("passed")]
+    return {
+        "ok": True,
+        "count": len(failing),
+        "failing_probes": [
+            {
+                "name": p.get("name"),
+                "exit_code": p.get("exit_code"),
+                "stderr": (p.get("stderr") or "")[:4000],
+                "stdout": (p.get("stdout") or "")[:2000],
+            }
+            for p in failing
+        ],
+        "stale": bool(body.get("stale")),
+        "error": body.get("error"),
     }
 
 
@@ -574,6 +621,66 @@ async def rebuild_package(ctx: ToolContext) -> dict:
     }
 
 
+async def verify_package(ctx: ToolContext) -> dict:
+    """Run the sandbox verifier against the current package content.
+
+    POSTs to deployment's ``/packages/{id}/verify`` — the same endpoint
+    the UI's Verify button calls. Returns ``{ok, passed, failing_probes}``.
+    The agent must call this after ``rebuild_package`` when a rebuild
+    was triggered by a verification failure; otherwise the verifier row
+    carries the prior content_hash and ``get_verification_findings``
+    keeps returning stale probes.
+
+    Timeout: verification launches a Code Interpreter session + imports
+    each agent module, which is slower than a plain build. 180s ceiling
+    keeps the ALB idle_timeout (300s) as the hard bound.
+    """
+    if not ctx.package_id:
+        return {"ok": False, "error": "no package_id in context"}
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            resp = await client.post(
+                f"{_deployment_base_url()}/api/v1/packages/"
+                f"{ctx.package_id}/verify",
+                headers=dict(ctx.auth_headers),
+            )
+    except httpx.TimeoutException:
+        return {
+            "ok": False,
+            "error": "verify timed out after 180s",
+        }
+    except Exception as e:
+        logger.exception("verify_package POST failed")
+        return {"ok": False, "error": f"{e.__class__.__name__}"}
+    if resp.status_code != 200:
+        try:
+            detail = resp.json().get("detail")
+        except ValueError:
+            detail = resp.text
+        return {
+            "ok": False,
+            "error": f"verify returned {resp.status_code}",
+            "detail": detail,
+        }
+    body = resp.json()
+    probes = body.get("probes") or []
+    failing = [p for p in probes if not p.get("passed")]
+    return {
+        "ok": True,
+        "passed": bool(body.get("passed")),
+        "failing_probes": [
+            {
+                "name": p.get("name"),
+                "exit_code": p.get("exit_code"),
+                "stderr": (p.get("stderr") or "")[:4000],
+                "stdout": (p.get("stdout") or "")[:2000],
+            }
+            for p in failing
+        ],
+        "duration_ms": body.get("duration_ms"),
+    }
+
+
 async def swap_skill(
     ctx: ToolContext,
     old_ref: str,
@@ -666,15 +773,66 @@ async def ci_session_close(ctx: ToolContext, session_id: str) -> dict:
 async def escalate_to_admin(
     ctx: ToolContext,
     reason: str,
+    summary: str,
     residual_findings: list[dict],
     suggested_action: str,
 ) -> dict:
-    """Open an escalation for the dept admin.
+    """Open a dept-admin escalation for findings the agent can't fix.
 
-    5.1b: INSERT into governance.package_escalations + emit a
-    notification to the admin's notification feed.
+    POSTs to audit-governance ``/package-escalations``. The route is
+    idempotent on (pkg_id, reason) — if the agent re-tries after a
+    failed rebuild, the existing open row is returned instead of a
+    duplicate insert.
+
+    Valid reasons are constrained by the route and must be one of:
+    ``not_approved``, ``not_live_in_dept``, ``incomplete_definition``,
+    ``dept_unknown``, ``other``. The agent uses these to classify
+    *why* it stopped; the admin sees the enum in their inbox.
+
+    Returns ``{ok, escalation_id, already_open, status}`` so the
+    caller (usually the repair harness on an unfixable stop) can log
+    the handoff and move on.
     """
-    raise NotImplementedError("escalate_to_admin lands in Phase 5.1b")
+    if not ctx.package_id or not ctx.proposal_id or not ctx.workspace_id:
+        return {"ok": False, "error": "missing pkg/proposal/workspace context"}
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{_governance_base_url()}/api/v1/package-escalations",
+                headers=dict(ctx.auth_headers),
+                json={
+                    "pkg_id": ctx.package_id,
+                    "proposal_id": ctx.proposal_id,
+                    "workspace_id": ctx.workspace_id,
+                    "reason": reason,
+                    "summary": summary[:500],
+                    "residual_findings": residual_findings[:50],
+                    "suggested_action": suggested_action,
+                    "opened_by_agent": True,
+                },
+            )
+    except Exception as e:
+        logger.exception("escalate_to_admin POST failed")
+        return {"ok": False, "error": f"{e.__class__.__name__}: {e}"}
+
+    if resp.status_code not in (200, 201):
+        try:
+            detail = resp.json().get("detail")
+        except ValueError:
+            detail = resp.text
+        return {
+            "ok": False,
+            "error": f"escalate returned {resp.status_code}",
+            "detail": detail,
+        }
+    body = resp.json()
+    return {
+        "ok": True,
+        "escalation_id": body.get("id"),
+        "already_open": bool(body.get("already_open")),
+        "status": body.get("status"),
+    }
 
 
 async def escalate_to_user(

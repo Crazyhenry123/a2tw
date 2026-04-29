@@ -215,7 +215,33 @@ function DeploymentDetailPage() {
   );
 
   if (isLoading) return <Spin />;
-  if (!deployment) return <Alert type="error" message="Deployment not found" />;
+  if (!deployment) {
+    return (
+      <div style={{ padding: 24, maxWidth: 560 }}>
+        <Alert
+          type="error"
+          showIcon
+          message="Deployment not found"
+          description={
+            <>
+              <div>
+                The deployment ID in the URL doesn't exist or isn't
+                visible to your account.
+              </div>
+              <div style={{ marginTop: 8, fontSize: 12, color: '#666' }}>
+                This can happen if the deployment was triggered by a
+                different user or the package has been rebuilt since.
+                Open the package to see the latest deployment link.
+              </div>
+              <div style={{ marginTop: 12 }}>
+                <Link to="/workspaces">← Back to workspaces</Link>
+              </div>
+            </>
+          }
+        />
+      </div>
+    );
+  }
 
   const status = terminalStatus || deployment.status;
 

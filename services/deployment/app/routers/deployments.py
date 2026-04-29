@@ -116,14 +116,20 @@ async def build_deployment(
 
 @router.get("", response_model=list[DeploymentResponse])
 async def list_deployments_route(
+    include_deleted: bool = False,
     session: AsyncSession = Depends(get_session),
     user: dict = Depends(get_current_user),
 ):
     q = "SELECT * FROM deployments.deployments"
     params: dict = {}
+    conditions: list[str] = []
     if user["role_level"] > 1:
-        q += " WHERE user_id = :uid"
+        conditions.append("user_id = :uid")
         params["uid"] = user["id"]
+    if not include_deleted:
+        conditions.append("deleted_at IS NULL")
+    if conditions:
+        q += " WHERE " + " AND ".join(conditions)
     q += " ORDER BY started_at DESC LIMIT 50"
     result = await session.execute(text(q), params)
     return [_row_to_dict(r) for r in result.mappings()]
@@ -242,6 +248,59 @@ async def invoke_deployment(
     return result
 
 
+@router.post("/{deployment_id}/invoke-stream")
+async def invoke_deployment_stream(
+    deployment_id: str,
+    body: dict,
+    request: Request,  # held for F-1: check request.is_disconnected() to cancel
+    session: AsyncSession = Depends(get_session),
+    user: dict = Depends(get_current_user),
+):
+    """Stream agent response as Server-Sent Events.
+
+    Body: {"input": str, "session_id": str | null}. Returns a
+    ``text/event-stream`` response that forwards each SSE chunk from
+    AgentCore verbatim. Access check is stricter than /invoke (which
+    has a pre-existing gap tracked as R-020).
+
+    Errors are surfaced as a final ``event: stream_error`` SSE frame
+    so the UI can render them alongside the stream — a bare HTTP error
+    status would be lost once the browser starts consuming the body.
+    The name is deliberately NOT ``error``: EventSource's built-in
+    ``error`` event fires on connection failure, so reusing that name
+    collides with the browser's handler semantics.
+    """
+    await _check_deployment_access(session, deployment_id, user)
+    user_input = (body or {}).get("input", "")
+    session_id = (body or {}).get("session_id")
+    if not user_input:
+        raise HTTPException(status_code=422, detail="'input' is required")
+
+    invoker = RuntimeInvoker(
+        region=settings.bedrock_region,
+        endpoint_url=settings.agentcore_endpoint_url or None,
+    )
+
+    async def _gen():
+        try:
+            async for chunk in invoker.invoke_stream(
+                session=session,
+                deployment_id=deployment_id,
+                user_input=user_input,
+                session_id=session_id,
+            ):
+                yield chunk
+        except Exception as exc:  # noqa: BLE001
+            err = json.dumps({"error": str(exc)})
+            yield f"event: stream_error\ndata: {err}\n\n".encode("utf-8")
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 def _row_to_dict(r) -> dict:
     return {
         "id": str(r["id"]),
@@ -257,6 +316,7 @@ def _row_to_dict(r) -> dict:
         "error": r.get("error"),
         "checkpoint_step": r.get("checkpoint_step"),
         "retry_count": int(r.get("retry_count") or 0),
+        "deleted_at": r.get("deleted_at"),
     }
 
 
@@ -418,3 +478,154 @@ async def retry_from_step(
     )
     record = await orchestrator.run_from_step(deployment_id=deployment_id, start_from=step)
     return record
+
+
+@router.delete("/{deployment_id}")
+async def delete_deployment(
+    deployment_id: str,
+    session: AsyncSession = Depends(get_session),
+    user: dict = Depends(get_current_user),
+):
+    """Tear down an AgentCore runtime and mark the deployment deleted.
+
+    Best-effort teardown (continue on failure, collect warnings):
+      1. Delete the runtime endpoint if any.
+      2. Delete the runtime.
+      3. Delete the runtime-bundles/{id}.zip S3 object.
+      4. Delete packages/{pkg_id}/* prefix if no other live deployment
+         still references the pkg_id.
+      5. UPDATE deployments.deployments SET status='deleted',
+         deleted_at=NOW().
+
+    The DB write is the only step whose failure we hard-propagate —
+    the user's mental model is "deleted = gone from UI", and that
+    requires the row flag.
+
+    Note: ``deployments.deployments`` has no ``pkg_id`` column; the
+    reverse link lives on ``deployment_packages.deployment_id``
+    (migration 017). We look it up from there.
+    """
+    require_write_permission(user, "deployments", "manage")
+    await _check_deployment_access(session, deployment_id, user)
+
+    result = await session.execute(
+        text("SELECT id, agentcore_resources FROM deployments.deployments WHERE id = :id"),
+        {"id": deployment_id},
+    )
+    row = result.mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+
+    # pkg_id lives on the reverse side — deployment_packages.deployment_id
+    pkg_lookup = await session.execute(
+        text(
+            "SELECT pkg_id FROM deployments.deployment_packages "
+            "WHERE deployment_id = :id LIMIT 1"
+        ),
+        {"id": deployment_id},
+    )
+    pkg_row = pkg_lookup.mappings().first()
+    pkg_id = pkg_row["pkg_id"] if pkg_row else None
+
+    resources = row["agentcore_resources"]
+    if isinstance(resources, str):
+        resources = json.loads(resources)
+    resources = resources or {}
+    warnings: list[str] = []
+
+    from a2tw_common.clients.aws.agentcore_runtime import AgentCoreRuntimeClient
+    rt = AgentCoreRuntimeClient(
+        region=settings.bedrock_region,
+        endpoint_url=settings.agentcore_endpoint_url or None,
+    )
+
+    # 1. endpoint — requires agentRuntimeId + endpointName, NOT endpoint id/arn.
+    # ``rt-*`` is a local fallback id written by ``build_orchestrator._step_deploy``
+    # when ``create_agent_runtime`` failed — real AWS runtime ids have a different
+    # format (e.g. ``a2tw_rt_<ws>_<dep>-<10char-suffix>`` per the probe from
+    # session 2026-04-28), so skip teardown when the id is the local sentinel.
+    endpoint_name = resources.get("endpoint_name")
+    runtime_id = resources.get("runtime_id")
+    if endpoint_name and runtime_id and not runtime_id.startswith("rt-"):
+        try:
+            await rt._control._call(
+                "delete_agent_runtime_endpoint",
+                agentRuntimeId=runtime_id,
+                endpointName=endpoint_name,
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"endpoint delete failed: {exc}")
+
+    # 2. runtime
+    if runtime_id and not runtime_id.startswith("rt-"):
+        try:
+            await rt._control._call("delete_agent_runtime", agentRuntimeId=runtime_id)
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"runtime delete failed: {exc}")
+
+    # 3. bundle
+    if settings.deployment_artifacts_bucket:
+        import asyncio as _asyncio
+        import boto3 as _boto3
+        s3 = _boto3.client("s3", region_name=settings.bedrock_region)
+        bundle_key = f"{settings.agent_runtime_bundles_prefix}/{deployment_id}.zip"
+        try:
+            loop = _asyncio.get_running_loop()
+            await loop.run_in_executor(
+                None,
+                lambda: s3.delete_object(Bucket=settings.deployment_artifacts_bucket, Key=bundle_key),
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"bundle delete failed: {exc}")
+
+    # 4. package prefix (only if nothing else references this pkg_id)
+    if pkg_id and settings.deployment_artifacts_bucket:
+        # This relies on migration 024's "one proposal = one package" constraint
+        # and the 1:1 mapping of deployments to packages (deployment_packages.
+        # deployment_id FK). Given those invariants, COUNT > 0 unambiguously
+        # means "another (non-deleted) deployment still holds this pkg_id" and
+        # it's unsafe to purge the shared packages/{pkg_id}/ prefix.
+        other = await session.execute(
+            text(
+                "SELECT COUNT(*) FROM deployments.deployment_packages p "
+                "JOIN deployments.deployments d ON d.id = p.deployment_id "
+                "WHERE p.pkg_id = :pid AND d.id <> :id AND d.deleted_at IS NULL"
+            ),
+            {"pid": pkg_id, "id": deployment_id},
+        )
+        still_referenced = (other.scalar() or 0) > 0
+        if not still_referenced:
+            import asyncio as _asyncio
+            import boto3 as _boto3
+            s3 = _boto3.client("s3", region_name=settings.bedrock_region)
+            prefix = f"packages/{pkg_id}/"
+            try:
+                loop = _asyncio.get_running_loop()
+                def _purge():
+                    paginator = s3.get_paginator("list_objects_v2")
+                    for page in paginator.paginate(
+                        Bucket=settings.deployment_artifacts_bucket, Prefix=prefix
+                    ):
+                        contents = page.get("Contents") or []
+                        if not contents:
+                            continue
+                        s3.delete_objects(
+                            Bucket=settings.deployment_artifacts_bucket,
+                            Delete={"Objects": [{"Key": o["Key"]} for o in contents]},
+                        )
+                await loop.run_in_executor(None, _purge)
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(f"package prefix delete failed: {exc}")
+
+    # 5. DB
+    await session.execute(
+        text(
+            "UPDATE deployments.deployments "
+            "SET status = 'deleted', deleted_at = NOW() "
+            "WHERE id = :id"
+        ),
+        {"id": deployment_id},
+    )
+    await session.commit()
+
+    return {"deleted": True, "warnings": warnings}

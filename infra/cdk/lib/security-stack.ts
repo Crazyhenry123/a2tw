@@ -222,6 +222,25 @@ export class SecurityStack extends cdk.Stack {
         `arn:aws:s3:::a2tw-${cfg.envName}-source-${accountId}/tool-builds/*`,
       ],
     }));
+    // Per-deploy agent-runtime CodeBuild (Phase 5 — proposal-to-deploy cycle).
+    // Deployment service triggers arm64 bundle builds and polls their state,
+    // then reads the packaged src.zip back from artifacts bucket.
+    this.ecsTaskRole.addToPolicy(new iam.PolicyStatement({
+      actions: ['codebuild:StartBuild', 'codebuild:BatchGetBuilds'],
+      resources: [
+        `arn:aws:codebuild:${cfg.region}:${accountId}:project/a2tw-${cfg.envName}-agent-runtime-build`,
+      ],
+    }));
+    this.ecsTaskRole.addToPolicy(new iam.PolicyStatement({
+      // DeleteObject is here (deviation from the initial plan) so the
+      // Task 10 DELETE /deployments/{id} endpoint can clean up old bundles.
+      actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject', 's3:ListBucket'],
+      resources: [
+        `arn:aws:s3:::a2tw-${cfg.envName}-artifacts-${accountId}`,
+        `arn:aws:s3:::a2tw-${cfg.envName}-artifacts-${accountId}/packages/*`,
+        `arn:aws:s3:::a2tw-${cfg.envName}-artifacts-${accountId}/runtime-bundles/*`,
+      ],
+    }));
     // Playground (Phase 5 — next) needs to invoke the deployed Lambda +
     // tail logs. Scoped to our naming convention so a compromised service
     // can't touch anything else.

@@ -75,9 +75,26 @@ vi.mock('@a2tw/api-client', () => ({
   // Phase 5.2b repair hooks — card renders nothing for this clean manifest.
   useEnqueueRepairJob: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useRepairJob: () => ({ data: undefined, isLoading: false }),
+  // Phase 5.1c escalation hooks — empty list by default.
+  usePackageEscalationsForPkg: () => ({ data: [], isLoading: false }),
+  useOpenEscalation: () => ({ mutateAsync: vi.fn(), isPending: false }),
   // Eval button — moved to PackageReviewPage; stub so existing tests
   // keep mounting. No test exercises the button today.
   useRunEvaluation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  // Phase 5.4 verification gate. Default stub returns a passing
+  // verification so existing render/edit tests don't trip the
+  // Sign Off gate.
+  useVerifyPackage: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useLatestVerification: () => ({
+    data: {
+      exists: true,
+      passed: true,
+      stale: false,
+      probes: [],
+      duration_ms: 0,
+    },
+    isLoading: false,
+  }),
   languageForPath: (p: string) => p.endsWith('.py') ? 'python' : 'json',
   isBinaryPath: (p: string) => p.endsWith('.zip'),
   apiClient: {

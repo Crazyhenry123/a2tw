@@ -33,7 +33,8 @@ import ReactDiffViewer from 'react-diff-viewer-continued';
 import {
   usePackage, usePackageFile, useUpdatePackageFile, useSignPackage,
   useBuildPackage, useValidatePackage, languageForPath, isBinaryPath,
-  useRunEvaluation,
+  useRunEvaluation, useVerifyPackage, useLatestVerification,
+  usePackageEscalationsForPkg,
   apiClient,
   type PackageDetail, type PackageManifestFile, type ValidationError,
   type EvalResult,
@@ -41,6 +42,7 @@ import {
 import { PageHeader, StatusBadge } from '@a2tw/design-system';
 import FileTree, { FileTreeEntry } from './FileTree';
 import PackageRepairCard from './PackageRepairCard';
+import PackageEscalationsCard from './PackageEscalationsCard';
 
 const { Text, Title } = Typography;
 
@@ -296,6 +298,12 @@ export default function PackageReviewPage() {
   const [evalResult, setEvalResult] = useState<EvalResult | null>(null);
   const [evalRunning, setEvalRunning] = useState(false);
 
+  // Phase 5.4 sandbox verification gate. Sign Off requires a passing
+  // run against the current content hash — editing a file
+  // invalidates the prior run the same way it invalidates the sig.
+  const verify = useVerifyPackage();
+  const { data: latestVerification } = useLatestVerification(resolvedPkgId ?? undefined);
+
   // Drafts keyed by file path
   const [drafts, setDrafts] = useState<Record<string, FileDraft>>({});
   const [activePath, setActivePath] = useState<string | null>(null);
@@ -345,6 +353,13 @@ export default function PackageReviewPage() {
   // package auto-unfreezes it server-side (see PUT /files).
   const readOnly = isDeployed;
 
+  // Separate "reviewed" signal from draft store — otherwise
+  // ``markAllReviewed`` ends up fabricating empty drafts for unopened
+  // files, which in turn tricks the client-side JSON scanner into
+  // "Invalid JSON: Unexpected end of input" errors on every config.
+  // Declared here (before treeEntries) to avoid TDZ.
+  const [markedReviewed, setMarkedReviewed] = useState<Set<string>>(new Set());
+
   const treeEntries = useMemo<FileTreeEntry[]>(() => {
     if (!pkg) return [];
     return pkg.manifest.files.map((f) => {
@@ -355,26 +370,30 @@ export default function PackageReviewPage() {
         modified: !!draft && draft.current !== draft.original,
         hasError: pathErrors.some((e) => e.severity === 'error'),
         hasWarning: pathErrors.some((e) => e.severity === 'warning'),
-        reviewed: !!draft?.reviewed,
+        reviewed: !!draft?.reviewed || markedReviewed.has(f.path),
       };
     });
-  }, [pkg, drafts, validationErrors]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pkg, drafts, validationErrors, markedReviewed]);
 
   const dirtyPaths = useMemo(
     () => Object.keys(drafts).filter((p) => drafts[p].current !== drafts[p].original),
     [drafts],
   );
   const anyDirty = dirtyPaths.length > 0;
+  const isReviewed = (path: string): boolean =>
+    !!drafts[path]?.reviewed || markedReviewed.has(path);
   const reviewStats = useMemo(() => {
     if (!pkg) return { reviewed: 0, total: 0, done: false };
     const nonBinary = pkg.manifest.files.filter((f) => !isBinaryPath(f.path));
-    const reviewed = nonBinary.filter((f) => drafts[f.path]?.reviewed).length;
+    const reviewed = nonBinary.filter((f) => isReviewed(f.path)).length;
     return {
       reviewed,
       total: nonBinary.length,
       done: reviewed === nonBinary.length,
     };
-  }, [pkg, drafts]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pkg, drafts, markedReviewed]);
   const allFetched = reviewStats.done;
 
   // Opt-in shortcut: mark every non-binary file as reviewed without
@@ -384,15 +403,10 @@ export default function PackageReviewPage() {
   // know unreviewed files exist — we just make the override explicit.
   const markAllReviewed = () => {
     if (!pkg) return;
-    setDrafts((prev) => {
-      const next = { ...prev };
+    setMarkedReviewed((prev) => {
+      const next = new Set(prev);
       for (const f of pkg.manifest.files) {
-        if (isBinaryPath(f.path)) continue;
-        if (!next[f.path]) {
-          next[f.path] = { original: '', current: '', reviewed: true };
-        } else {
-          next[f.path] = { ...next[f.path], reviewed: true };
-        }
+        if (!isBinaryPath(f.path)) next.add(f.path);
       }
       return next;
     });
@@ -430,10 +444,18 @@ export default function PackageReviewPage() {
   const handleScan = async () => {
     if (!resolvedPkgId) return;
     // Client-side: JSON parse check and empty-policy warn. Keeps feedback
-    // immediate even if server is slow.
+    // immediate even if server is slow. Only scans files the user has
+    // edited (drafts with current != original) — otherwise the
+    // authoritative check is the server-side /validate endpoint which
+    // reads directly from S3 and doesn't depend on browser state.
     const clientErrs: ValidationError[] = [];
     for (const path of Object.keys(drafts)) {
       const d = drafts[path];
+      // Skip files the user hasn't actually modified. Their original
+      // content came from S3 and was already validated at build time;
+      // re-checking an empty-because-never-fetched draft produces
+      // spurious "Invalid JSON" errors.
+      if (d.current === d.original) continue;
       if (path.endsWith('.json')) {
         try {
           JSON.parse(d.current);
@@ -520,11 +542,18 @@ export default function PackageReviewPage() {
   // ── Render ──
 
   // Always-available "back to proposal" navigation — users should
-  // never get trapped on the package page. Works from both the
-  // progress/error screen and the main review layout.
+  // never get trapped on the package page. The bare
+  // /workspaces/:wid/proposals/:pid URL doesn't match any route in
+  // routes.tsx (only /edit and /package do), so route to the editor
+  // directly — that's where the proposal actually lives as a page.
   const backToProposal = () => {
     if (workspaceId && proposalId) {
-      navigate(`/workspaces/${workspaceId}/proposals/${proposalId}`);
+      navigate(`/workspaces/${workspaceId}/proposals/${proposalId}/edit`);
+    } else if (workspaceId) {
+      // No proposalId — fall back to the workspace detail page's
+      // Proposal tab (default tab is chat, but the page renders a
+      // proposal placeholder when there's a session proposal).
+      navigate(`/workspaces/${workspaceId}`);
     } else {
       navigate(-1);
     }
@@ -577,6 +606,19 @@ export default function PackageReviewPage() {
   // a distant server error.
   const buildFailed = pkg.status === 'build_failed';
   const evalFailed = evalResult !== null && !evalResult.passed;
+  // Verification gate: must have a passing run against the CURRENT
+  // content hash. ``stale`` covers the "verified earlier but edited
+  // since" case.
+  const verificationOk =
+    !!latestVerification
+    && latestVerification.exists === true
+    && latestVerification.passed === true
+    && latestVerification.stale === false;
+  const verificationFailed =
+    !!latestVerification
+    && latestVerification.exists === true
+    && latestVerification.passed === false
+    && latestVerification.stale === false;
 
   const signDisabled = readOnly
     || anyDirty
@@ -584,6 +626,7 @@ export default function PackageReviewPage() {
     || hasValidationErrors
     || buildFailed
     || evalFailed
+    || !verificationOk
     || sign.isPending;
 
   const signDisabledReason = (() => {
@@ -593,6 +636,8 @@ export default function PackageReviewPage() {
     if (!allFetched) return 'Review every file before signing';
     if (hasValidationErrors) return 'Resolve validation errors';
     if (evalFailed) return 'Re-run evaluation until it passes';
+    if (verificationFailed) return 'Fix verification failures, then re-run Verify';
+    if (!verificationOk) return 'Run Verify (sandbox execution) first';
     return null;
   })();
 
@@ -631,7 +676,7 @@ export default function PackageReviewPage() {
           ...(workspaceId && proposalId
             ? [{
                 title: 'Proposal',
-                href: `/workspaces/${workspaceId}/proposals/${proposalId}`,
+                href: `/workspaces/${workspaceId}/proposals/${proposalId}/edit`,
               }]
             : []),
           { title: 'Package Review' },
@@ -684,6 +729,29 @@ export default function PackageReviewPage() {
               }}
             >
               Run Eval
+            </Button>
+            <Button
+              icon={<ThunderboltOutlined />}
+              loading={verify.isPending}
+              disabled={readOnly || buildFailed}
+              onClick={async () => {
+                if (!resolvedPkgId) return;
+                try {
+                  const result = await verify.mutateAsync(resolvedPkgId);
+                  if (result.passed) {
+                    message.success('Verification passed — all probes green');
+                  } else {
+                    const failed = (result.probes || []).filter((p) => !p.passed);
+                    message.warning(
+                      `Verification failed — ${failed.length} probe(s) errored. See card below.`,
+                    );
+                  }
+                } catch (err: any) {
+                  message.error(err?.response?.data?.detail || 'Verify failed');
+                }
+              }}
+            >
+              Verify
             </Button>
             {/* Rebuild escape hatch: if the admin enabled new skills
                 or the user edited the proposal mid-review, a fresh
@@ -830,12 +898,216 @@ export default function PackageReviewPage() {
         />
       )}
 
-      {/* Phase 5.2b: surface build findings + expert-agent repair entry */}
+      {/* Phase 5.2b: surface build findings + expert-agent repair entry.
+          Also fed failing sandbox probes so verify failures get the same
+          "Ask expert to fix" CTA even when the manifest is clean. */}
       {!isSigned && !isDeployed && (
         <PackageRepairCard
           pkgId={pkg.pkg_id}
           manifest={pkg.manifest}
           onFinished={() => refetchPkg()}
+          verificationFailures={
+            latestVerification?.exists && latestVerification.passed === false
+              ? (latestVerification.probes ?? [])
+                  .filter((p) => !p.passed)
+                  .map((p) => ({
+                    name: p.name,
+                    exit_code: p.exit_code,
+                    stderr: p.stderr,
+                    stdout: p.stdout,
+                  }))
+              : undefined
+          }
+        />
+      )}
+
+      {/* Phase 5.1c: dept-admin escalations on this package. Renders
+          nothing on a clean package; when the repair agent handed off
+          (or the user clicked "Escalate"), shows the status banner +
+          resolution note once admin acts. */}
+      <PackageEscalationsCard
+        pkgId={pkg.pkg_id}
+        proposalId={pkg.proposal_id}
+        workspaceId={pkg.workspace_id}
+      />
+
+      {/* Verification status (Phase 5.4). Always shown when any run
+          exists so the user knows the current state at a glance —
+          fresh pass / stale / failed / never-run each get their own
+          colored banner. Sign Off is gated on a fresh passing run.
+
+          Failing runs render the probe logs expanded by default and
+          expose two recovery CTAs — "Re-verify" (re-run sandbox after
+          manual edits) and "Ask expert to fix" (enqueue the repair
+          agent). Without those, the user sees the failure but has no
+          visible next step. */}
+      {latestVerification?.exists && (
+        <Alert
+          style={{ margin: '0 16px 8px' }}
+          showIcon
+          type={
+            latestVerification.stale
+              ? 'warning'
+              : latestVerification.passed
+                ? 'success'
+                : 'error'
+          }
+          message={
+            <Space wrap>
+              <Text strong>
+                {latestVerification.stale
+                  ? 'Verification is stale — content changed since last run'
+                  : latestVerification.passed
+                    ? 'Verification passed — safe to sign'
+                    : 'Verification failed — fix probes before signing'}
+              </Text>
+              {(latestVerification.probes ?? []).map((p) => (
+                <Tag
+                  key={p.name}
+                  color={p.passed ? 'success' : 'error'}
+                  style={{ fontFamily: 'monospace', fontSize: 11 }}
+                >
+                  {p.passed ? '✓' : '✗'} {p.name}
+                </Tag>
+              ))}
+              {latestVerification.duration_ms != null && (
+                <Text type="secondary" style={{ fontSize: 11 }}>
+                  {(latestVerification.duration_ms / 1000).toFixed(1)}s
+                </Text>
+              )}
+            </Space>
+          }
+          description={
+            (() => {
+              const failed = (latestVerification.probes ?? []).filter(
+                (p) => !p.passed,
+              );
+              const hasFailure =
+                failed.length > 0 || !!latestVerification.error;
+              if (!hasFailure) return null;
+              // Try to parse a failing file path out of the first probe's
+              // stderr (pyflakes/import traceback) so the user can jump
+              // straight to the offending file. Best-effort only.
+              const firstErrText =
+                failed[0]?.stderr || failed[0]?.stdout || '';
+              const pathMatch = firstErrText.match(
+                /File "(?:\.\/)?(?:pkg\/)?([^"]+\.py)"|([A-Za-z_][A-Za-z0-9_/]*\.py):\d+/,
+              );
+              const jumpPath = pathMatch?.[1] || pathMatch?.[2];
+              return (
+                <Collapse
+                  ghost
+                  size="small"
+                  style={{ marginTop: 4 }}
+                  defaultActiveKey={['detail']}
+                  items={[{
+                    key: 'detail',
+                    label: (
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        Probe logs ({failed.length} failing) + recovery
+                      </Text>
+                    ),
+                    children: (
+                      <div>
+                        {latestVerification.error && (
+                          <Text type="danger" style={{ fontSize: 12 }}>
+                            {latestVerification.error}
+                          </Text>
+                        )}
+                        {failed.map((p) => (
+                          <div
+                            key={p.name}
+                            style={{
+                              marginTop: 8,
+                              padding: 8,
+                              background: 'var(--ant-color-fill-tertiary)',
+                              borderRadius: 4,
+                            }}
+                          >
+                            <Text strong style={{ fontSize: 12 }}>
+                              {p.name} · exit {p.exit_code}
+                            </Text>
+                            <pre style={{
+                              margin: '4px 0 0',
+                              fontSize: 11,
+                              whiteSpace: 'pre-wrap',
+                              wordBreak: 'break-all',
+                            }}>
+                              {p.stderr || p.stdout || '(no output)'}
+                            </pre>
+                          </div>
+                        ))}
+                        <Space wrap style={{ marginTop: 12 }}>
+                          <Button
+                            type="primary"
+                            icon={<ThunderboltOutlined />}
+                            loading={verify.isPending}
+                            disabled={readOnly || buildFailed}
+                            onClick={async () => {
+                              if (!resolvedPkgId) return;
+                              try {
+                                const result = await verify.mutateAsync(
+                                  resolvedPkgId,
+                                );
+                                if (result.passed) {
+                                  message.success(
+                                    'Verification passed — safe to sign',
+                                  );
+                                } else {
+                                  const f = (result.probes || []).filter(
+                                    (x) => !x.passed,
+                                  );
+                                  message.warning(
+                                    `Still failing — ${f.length} probe(s) errored.`,
+                                  );
+                                }
+                              } catch (err: any) {
+                                message.error(
+                                  err?.response?.data?.detail ||
+                                  'Re-verify failed',
+                                );
+                              }
+                            }}
+                          >
+                            Re-verify
+                          </Button>
+                          {jumpPath && (
+                            <Button
+                              icon={<FileSearchOutlined />}
+                              onClick={() => {
+                                const candidate =
+                                  pkg?.manifest.files.find(
+                                    (f) => f.path === jumpPath,
+                                  )
+                                    ? jumpPath
+                                    : pkg?.manifest.files.find(
+                                        (f) => f.path.endsWith(jumpPath),
+                                      )?.path;
+                                if (candidate) {
+                                  setActivePath(candidate);
+                                  message.info(`Opened ${candidate}`);
+                                } else {
+                                  message.warning(
+                                    `${jumpPath} not found in manifest`,
+                                  );
+                                }
+                              }}
+                            >
+                              Open {jumpPath}
+                            </Button>
+                          )}
+                          <Text type="secondary" style={{ fontSize: 11 }}>
+                            Or use "Ask expert to fix" below — the repair
+                            agent sees the same probe logs.
+                          </Text>
+                        </Space>
+                      </div>
+                    ),
+                  }]}
+                />
+              );
+            })()
+          }
         />
       )}
 

@@ -26,16 +26,9 @@ logger = logging.getLogger(__name__)
 
 app = BedrockAgentCoreApp()
 
-# Skills live at artifacts/skills/<id>/SKILL.md — see
-# PackageBuilder._materialize_resolved_skill. This path must match
-# that emit location; a mismatch loads zero skills silently.
+# Skills live at artifacts/skills/<id>/SKILL.md — see PackageBuilder.
+# This path must match the emit location; a mismatch loads zero skills silently.
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "artifacts" / "skills"
-
-# Load MD skills once at cold start — shared across all agents.
-# Phase 3 scope: every agent sees every MD skill in the package.
-# Per-agent filtering moves to a later phase once we have a real
-# use-case; for now the authorization gate (Phase 1) already pinned
-# only skills the dept approved.
 _LOCAL_SKILL_TOOLS = load_md_skills(SKILLS_DIR)
 
 BUILDERS = {
@@ -49,15 +42,12 @@ TIMEOUT_SECONDS = {{ timeout_seconds }}
 
 
 def _tools_for(safe_name: str):
-    """Return the merged tool list for one agent: local MD skills +
-    gateway-backed tools matching the agent's allowlist."""
     _, allowlist = BUILDERS[safe_name]
     gateway_tools = load_gateway_tools(allowlist=list(allowlist))
     return list(_LOCAL_SKILL_TOOLS) + gateway_tools
 
 
 def _build_executor_tools(names):
-    """Supervisor-executor topology: wrap each executor as a delegation tool."""
     tools = []
     for name in names:
         builder, _ = BUILDERS[name]
@@ -70,22 +60,42 @@ def _build_executor_tools(names):
 
 
 def _build_entry_agent():
+    """Construct the entry agent with a bounded conversation window.
+
+    SlidingWindowConversationManager caps context growth at 20 turns;
+    older turns are truncated so multi-turn chats don't blow the model's
+    context. ``should_truncate_results=True`` also drops stale tool-call
+    bodies that pile up.
+    """
+    from strands.agent.conversation_manager import SlidingWindowConversationManager
+    conversation_manager = SlidingWindowConversationManager(
+        window_size=20, should_truncate_results=True,
+    )
     entry_builder, _ = BUILDERS[ENTRY_AGENT]
     if TOPOLOGY == "supervisor_executor":
         executors = [n for n in BUILDERS if n != ENTRY_AGENT]
-        supervisor_tools = _tools_for(ENTRY_AGENT) + _build_executor_tools(executors)
-        return entry_builder(tools=supervisor_tools)
-    return entry_builder(tools=_tools_for(ENTRY_AGENT))
+        tools = _tools_for(ENTRY_AGENT) + _build_executor_tools(executors)
+    else:
+        tools = _tools_for(ENTRY_AGENT)
+    return entry_builder(tools=tools, conversation_manager=conversation_manager)
 
 
+# Built once at cold start; reused across invocations so SlidingWindow
+# retains context within a runtime session.
 _entry = _build_entry_agent()
 
 
 @app.entrypoint
-def handle(payload: dict) -> dict:
+async def handle(payload: dict):
+    """Async generator — BedrockAgentCoreApp frames each yielded chunk as SSE.
+
+    Yielding Strands events directly gives the caller token-level
+    streaming; the FastAPI /invoke-stream endpoint forwards each event
+    verbatim to the browser.
+    """
     user_input = payload.get("input", payload.get("message", ""))
     session_id = payload.get("session_id", "")
-    logger.info("Invoking %s (topology=%s)", ENTRY_AGENT, TOPOLOGY)
+    logger.info("Invoking %s (topology=%s) stream", ENTRY_AGENT, TOPOLOGY)
 
     if TOPOLOGY == "serial_pipeline":
         current = user_input
@@ -93,10 +103,11 @@ def handle(payload: dict) -> dict:
             builder, _ = BUILDERS[name]
             agent = builder(tools=_tools_for(name))
             current = str(agent(current))
-        return {"output": current, "session_id": session_id, "pipeline": list(BUILDERS.keys())}
+        yield {"output": current, "session_id": session_id, "pipeline": list(BUILDERS.keys())}
+        return
 
-    result = _entry(user_input)
-    return {"output": str(result), "agent": ENTRY_AGENT, "session_id": session_id}
+    async for event in _entry.stream_async(user_input):
+        yield event
 
 
 if __name__ == "__main__":

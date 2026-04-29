@@ -289,10 +289,17 @@ async def build_package(
     except HTTPException:
         await session.rollback()
         raise
-    except Exception:
+    except Exception as exc:
         await session.rollback()
         logger.exception("Package build failed for proposal %s", body.proposal_id)
-        raise HTTPException(status_code=500, detail="Package build failed")
+        # Surface the exception type + message so the UI's error card
+        # can tell the user what broke instead of showing a bare
+        # "Package build failed". Don't leak stack frames — the full
+        # traceback stays in the server log.
+        raise HTTPException(
+            status_code=500,
+            detail=f"Package build failed: {type(exc).__name__}: {exc}",
+        )
 
     return {
         "pkg_id": pkg.pkg_id,
@@ -483,6 +490,26 @@ async def sign_package(
                 "agent or edit the proposal before signing."
             ),
         )
+    # Phase 5.4 verification gate: the code must have executed cleanly
+    # in a sandbox for the CURRENT content hash. Any file edit
+    # invalidates the prior verification the same way it invalidates
+    # the signature. Partial index on (pkg_id, content_hash) WHERE
+    # passed=TRUE makes this lookup cheap.
+    pkg_hash = row["content_hash"] or ""
+    ver_row = (await session.execute(text(
+        "SELECT 1 FROM deployments.package_verifications "
+        " WHERE pkg_id = :pkg AND content_hash = :hash AND passed = TRUE "
+        " LIMIT 1"
+    ), {"pkg": pkg_id, "hash": pkg_hash})).first()
+    if ver_row is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Package has no passing verification for the current "
+                "content hash. Click Verify before signing; any file "
+                "edit re-requires verification."
+            ),
+        )
 
     manifest = _load_manifest(row["manifest"])
 
@@ -627,6 +654,126 @@ async def validate_package(
     return {"pkg_id": pkg_id, "errors": errors, "ok": not any(e.get("severity") == "error" for e in errors)}
 
 
+# ── Phase 5.3/5.4: sandboxed verification + persistence ───────────────
+
+
+@router.post("/{pkg_id}/verify", status_code=200)
+async def verify_package(
+    pkg_id: str,
+    session: AsyncSession = Depends(get_session),
+    user: dict = Depends(get_current_user),
+):
+    """Exercise the package in an AgentCore Code Interpreter sandbox.
+
+    Catches runtime failures the static validator can't: unresolved
+    imports, missing entry points, circular module graphs. Persists a
+    row in ``deployments.package_verifications`` keyed to the current
+    ``content_hash`` — Sign Off requires a passing verification for
+    the exact hash, so any edit re-requires Verify.
+
+    Rejects on ``deployed`` (terminal) and ``build_failed`` (the user
+    should repair before running the verifier).
+    """
+    require_write_permission(user, "deployments", "manage")
+    row = await _fetch_package(session, pkg_id)
+    await _ensure_workspace_access(session, user, str(row["workspace_id"]))
+    status = row["status"]
+    if status == "deployed":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Package is already deployed; verification is redundant."
+            ),
+        )
+    if status == "build_failed":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Package has unresolved build findings; resolve them "
+                "before running Verify."
+            ),
+        )
+    bucket = settings.packages_bucket
+    if not bucket:
+        raise HTTPException(status_code=503, detail="Packages bucket not configured")
+
+    from app.services.package_verifier import PackageVerifier
+    verifier = PackageVerifier(region=settings.bedrock_region)
+    manifest = _load_manifest(row["manifest"])
+    result = await verifier.verify(
+        manifest=manifest,
+        bucket=bucket,
+        s3_prefix_key=f"packages/{row['pkg_id']}",
+    )
+    content_hash = row["content_hash"] or ""
+    # Persist. We keep every run, newest-first indexed, so Sign can
+    # look up "any passing run for this hash" cheaply.
+    await session.execute(text(
+        "INSERT INTO deployments.package_verifications "
+        "  (pkg_id, content_hash, passed, probes, duration_ms, error, verified_by) "
+        "VALUES (:pkg, :hash, :passed, CAST(:probes AS jsonb), :dur, :err, :uid)"
+    ), {
+        "pkg": pkg_id,
+        "hash": content_hash,
+        "passed": result.passed,
+        "probes": json.dumps(result.to_dict()["probes"]),
+        "dur": result.duration_ms,
+        "err": result.error,
+        "uid": user["id"],
+    })
+    await session.commit()
+
+    payload = result.to_dict()
+    payload["pkg_id"] = pkg_id
+    payload["content_hash"] = content_hash
+    return payload
+
+
+@router.get("/{pkg_id}/verify")
+async def get_latest_verification(
+    pkg_id: str,
+    session: AsyncSession = Depends(get_session),
+    user: dict = Depends(get_current_user),
+):
+    """Return the most recent verification run for this package.
+
+    Frontend polls this on mount to decide whether the Verify button
+    already has a ``passed`` result it can highlight, vs needing a
+    fresh run. Also surfaces whether the latest run matches the
+    package's current content hash — if not, the UI treats Verify as
+    "stale" and asks the user to re-run.
+    """
+    row = await _fetch_package(session, pkg_id)
+    await _ensure_workspace_access(session, user, str(row["workspace_id"]))
+    r = await session.execute(text(
+        "SELECT content_hash, passed, probes, duration_ms, error, "
+        "       verified_at, verified_by::text AS verified_by "
+        "  FROM deployments.package_verifications "
+        " WHERE pkg_id = :pkg ORDER BY verified_at DESC LIMIT 1"
+    ), {"pkg": pkg_id})
+    v = r.mappings().first()
+    if v is None:
+        return {"exists": False, "content_hash": row["content_hash"]}
+    probes = v["probes"]
+    if isinstance(probes, str):
+        try:
+            probes = json.loads(probes)
+        except Exception:
+            probes = []
+    return {
+        "exists": True,
+        "passed": v["passed"],
+        "content_hash": v["content_hash"],
+        "package_content_hash": row["content_hash"],
+        "stale": v["content_hash"] != row["content_hash"],
+        "probes": probes,
+        "duration_ms": v["duration_ms"],
+        "error": v["error"],
+        "verified_at": v["verified_at"].isoformat() if v["verified_at"] else None,
+        "verified_by": v["verified_by"],
+    }
+
+
 # ── Phase 5.2b: repair-job routes ─────────────────────────────────────
 #
 # The deployment service owns the repair_jobs table (it's a deployment
@@ -663,7 +810,27 @@ async def enqueue_repair_job(
     manifest = _load_manifest(row["manifest"])
     resolver_errs = manifest.get("skill_authorization_errors") or []
     validator_errs = manifest.get("validation_errors") or []
+
+    # Also accept "latest verification failed against the current
+    # content hash" as a valid repair trigger. Without this the card
+    # flashes the CTA but the server refuses, leaving the user with no
+    # recovery path when only the sandbox probes failed.
+    verify_failed = False
     if not resolver_errs and not validator_errs:
+        v = await session.execute(text(
+            "SELECT passed, content_hash FROM deployments.package_verifications "
+            " WHERE pkg_id = :pkg "
+            " ORDER BY verified_at DESC LIMIT 1"
+        ), {"pkg": pkg_id})
+        latest = v.mappings().first()
+        if (
+            latest
+            and latest["passed"] is False
+            and latest["content_hash"] == row["content_hash"]
+        ):
+            verify_failed = True
+
+    if not resolver_errs and not validator_errs and not verify_failed:
         raise HTTPException(
             status_code=409,
             detail="Package has no findings — nothing to repair.",

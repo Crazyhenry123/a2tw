@@ -14,6 +14,14 @@ class DeploymentSummary(BaseModel):
     runtime_id: str | None = None
     endpoint_id: str | None = None
     has_runtime: bool = False
+    # Human-readable context — lets the dropdown render
+    # "<Workspace name> · <system_type> · started <time>" instead of
+    # a raw runtime_id slug. All three are optional because the join
+    # can miss (proposal deleted, workspace renamed, etc.).
+    workspace_name: str | None = None
+    proposal_id: str | None = None
+    system_type: str | None = None
+    started_at: str | None = None
 
 
 class MetricsResponse(BaseModel):

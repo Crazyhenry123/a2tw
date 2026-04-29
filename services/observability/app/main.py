@@ -54,12 +54,19 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Observability Service", version="1.0.0", lifespan=lifespan)
     setup_app_middleware(app)
 
-    from app.routers import health, metrics, monitoring, notifications
+    from app.routers import (
+        cost_rollup,
+        health,
+        metrics,
+        monitoring,
+        notifications,
+    )
 
     app.include_router(health.router)
     app.include_router(metrics.router, prefix="/api/v1")
     app.include_router(monitoring.router, prefix="/api/v1")
     app.include_router(notifications.router, prefix="/api/v1")
+    app.include_router(cost_rollup.router, prefix="/api/v1")
 
     return app
 

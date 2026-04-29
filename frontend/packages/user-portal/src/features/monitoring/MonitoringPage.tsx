@@ -498,21 +498,57 @@ function MonitoringPage() {
             <Space size={12} wrap>
               <Text strong>Deployment</Text>
               <Select
-                style={{ minWidth: 360 }}
+                style={{ minWidth: 420 }}
                 value={resolvedId}
                 onChange={handleSelect}
-                options={deployments.map((d) => ({
-                  value: d.id,
-                  label: (
-                    <Space size={6}>
-                      <Tag color={d.has_runtime ? 'green' : 'default'}>{d.status}</Tag>
-                      <code style={{ fontSize: 12 }}>{d.id.slice(0, 8)}</code>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        rt={d.runtime_id?.slice(0, 12) || '—'}
-                      </Text>
-                    </Space>
-                  ),
-                }))}
+                // Searchable by workspace / system_type / id suffix.
+                // showSearch with a text-based filterOption keeps the
+                // dropdown usable even when there are many deployments.
+                showSearch
+                optionFilterProp="searchText"
+                options={deployments.map((d) => {
+                  const workspace = d.workspace_name || d.workspace_id.slice(0, 8);
+                  const systemLabel =
+                    d.system_type && d.system_type.trim()
+                      ? d.system_type
+                      : 'multi-agent system';
+                  const startedAt = d.started_at
+                    ? new Date(d.started_at).toLocaleString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                    : null;
+                  return {
+                    value: d.id,
+                    searchText: [
+                      workspace,
+                      systemLabel,
+                      d.id.slice(0, 8),
+                      d.runtime_id ?? '',
+                      d.status,
+                    ].join(' '),
+                    label: (
+                      <Space size={6} wrap={false}>
+                        <Tag color={d.has_runtime ? 'green' : 'default'}>
+                          {d.status}
+                        </Tag>
+                        <Text strong style={{ fontSize: 13 }}>
+                          {workspace}
+                        </Text>
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          · {systemLabel}
+                        </Text>
+                        {startedAt && (
+                          <Text type="secondary" style={{ fontSize: 11 }}>
+                            · {startedAt}
+                          </Text>
+                        )}
+                      </Space>
+                    ),
+                  };
+                })}
               />
               <Segmented
                 options={PERIOD_OPTIONS}

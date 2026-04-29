@@ -35,6 +35,8 @@ from app.services.expert_engine.tools import package_write as pw
 class FakeWorld:
     resolver_findings: list[list[dict]]
     validator_findings: list[list[dict]]
+    # Sandbox-probe failures, same streaming semantics as the other two.
+    verifier_findings: list[list[dict]]
     # Each "proposal snapshot" is the body after iteration i.
     proposal_bodies: list[dict]
     # Populated as the loop runs.
@@ -50,6 +52,7 @@ def fake_world(monkeypatch):
     world = FakeWorld(
         resolver_findings=[],
         validator_findings=[],
+        verifier_findings=[],
         proposal_bodies=[],
     )
 
@@ -65,6 +68,13 @@ def fake_world(monkeypatch):
         errs = world.validator_findings[0]
         return {"ok": True, "errors": errs, "count": len(errs)}
 
+    async def _get_verifier(ctx):
+        if not world.verifier_findings:
+            return {"ok": True, "failing_probes": [], "count": 0, "stale": False}
+        probes = world.verifier_findings[0]
+        return {"ok": True, "failing_probes": probes, "count": len(probes),
+                "stale": False}
+
     async def _get_proposal(ctx):
         if not world.proposal_bodies:
             return {"ok": True, "body": {"agents": []}, "version": 1,
@@ -74,8 +84,35 @@ def fake_world(monkeypatch):
                 "version": 1, "proposal_id": "prop-1",
                 "workspace_id": "ws-1", "status": "draft"}
 
+    async def _verify_package(ctx):
+        # No-op: the harness calls this defensively after each
+        # iteration when the run started with verifier findings. The
+        # test world simulates "what the agent produced" via the
+        # verifier_findings snapshot list — a real verify would just
+        # restate that — so we return a passing stub.
+        probes = world.verifier_findings[0] if world.verifier_findings else []
+        return {
+            "ok": True,
+            "passed": len(probes) == 0,
+            "failing_probes": probes,
+            "duration_ms": 0,
+        }
+
+    async def _escalate_to_admin(ctx, reason, summary, residual_findings, suggested_action):
+        # Auto-escalate path — default to a successful stub so the
+        # harness-level test for unfixable flows can record the id.
+        return {
+            "ok": True,
+            "escalation_id": f"esc-{reason}",
+            "already_open": False,
+            "status": "open",
+        }
+
     monkeypatch.setattr(pw, "get_resolver_findings", _get_resolver)
     monkeypatch.setattr(pw, "get_validator_findings", _get_validator)
+    monkeypatch.setattr(pw, "get_verification_findings", _get_verifier)
+    monkeypatch.setattr(pw, "verify_package", _verify_package)
+    monkeypatch.setattr(pw, "escalate_to_admin", _escalate_to_admin)
     monkeypatch.setattr(pw, "get_proposal", _get_proposal)
     return world
 
@@ -93,6 +130,7 @@ def _advance_world(world: FakeWorld) -> None:
     for name, lst in (
         ("resolver_findings", world.resolver_findings),
         ("validator_findings", world.validator_findings),
+        ("verifier_findings", world.verifier_findings),
         ("proposal_bodies", world.proposal_bodies),
     ):
         if not lst:
@@ -156,7 +194,15 @@ async def test_no_findings_returns_success_without_agent_call(fake_world):
 
 @pytest.mark.asyncio
 async def test_all_unfixable_resolver_shortcircuits(fake_world):
-    """Findings that need a human (not_approved etc.) skip the loop."""
+    """Findings that need a human (not_approved etc.) skip the loop
+    AND auto-file dept-admin escalations grouped by reason.
+
+    Phase 5.1c: the harness's unfixable-exit branch must hand the
+    findings to audit-governance so the admin sees a single actionable
+    row per root cause — not "sorry, can't fix, bye". Without the
+    escalation, the repair job's terminal card is the dead-end the
+    original UI audit flagged.
+    """
     fake_world.resolver_findings = [[
         {"skill_ref": "x", "reason": "not_approved",
          "agent_name": "a", "hint": "..."},
@@ -175,6 +221,16 @@ async def test_all_unfixable_resolver_shortcircuits(fake_world):
     assert outcome.iterations == 0
     assert "human intervention" in outcome.stopped_reason
     assert fake_world.agent_calls == 0
+
+    # Two distinct reasons (not_approved, not_live_in_dept) → two
+    # escalations. Grouping by reason (not per-skill) keeps the admin
+    # inbox actionable.
+    reasons_filed = sorted(e["reason"] for e in outcome.escalations)
+    assert reasons_filed == ["not_approved", "not_live_in_dept"]
+    assert all(e["escalation_id"] for e in outcome.escalations)
+    # Transcript shows the handoff so the user can see what happened.
+    steps = [t["step"] for t in outcome.transcript]
+    assert steps.count("escalation_opened") == 2
 
 
 @pytest.mark.asyncio
@@ -355,7 +411,7 @@ async def test_strands_bindings_are_async_coroutine_functions(fake_world):
         auth_headers={},
     )
     tools = build_repair_toolset(ctx)
-    assert len(tools) == 8
+    assert len(tools) == 11
     # Strands DecoratedFunctionTool exposes the wrapped function via
     # _tool_func. That inner callable must be a coroutine function,
     # because that's what selects the `await` branch in Strands.

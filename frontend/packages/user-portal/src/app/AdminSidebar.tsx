@@ -15,6 +15,7 @@ import {
   AppstoreOutlined,
   FileProtectOutlined,
   AuditOutlined,
+  BellOutlined,
 } from '@ant-design/icons';
 
 const { Sider } = Layout;
@@ -60,6 +61,7 @@ const menuItems: MenuProps['items'] = [
       { key: '/admin/cedar-policies', icon: <FileProtectOutlined />, label: 'Cedar Policies' },
       { key: '/admin/policy-gate', icon: <AuditOutlined />, label: 'Policy Gate' },
       { key: '/admin/approvals', icon: <SafetyOutlined />, label: 'Approvals' },
+      { key: '/admin/escalations', icon: <BellOutlined />, label: 'Escalations' },
       { key: '/admin/security', icon: <SecurityScanOutlined />, label: 'Security & Audit' },
       { key: '/admin/memory-quotas', icon: <DatabaseOutlined />, label: 'Memory Quotas' },
     ],

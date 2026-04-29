@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Table, Button, Tabs, Collapse, Input, message, Spin } from 'antd';
-import { CheckOutlined, CloseOutlined, CodeOutlined } from '@ant-design/icons';
+import { Table, Button, Tabs, Collapse, Input, Space, message, Spin } from 'antd';
+import { CheckOutlined, CloseOutlined, CodeOutlined, PlusOutlined } from '@ant-design/icons';
 import { PageHeader } from '@a2tw/design-system';
 import { apiClient } from '@a2tw/api-client';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import SkillAuthorModal from '../skills/SkillAuthorModal';
 
 /* ---- styles ---- */
 const statBoxStyle: React.CSSProperties = {
@@ -31,6 +32,7 @@ const reviewCardStyle: React.CSSProperties = {
 /* ---- component ---- */
 function DeptSkillsPage() {
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+  const [authorOpen, setAuthorOpen] = useState(false);
   const queryClient = useQueryClient();
 
   /* fetch skills scoped to this department */
@@ -229,7 +231,24 @@ function DeptSkillsPage() {
 
   return (
     <div>
-      <PageHeader title="Department Skills" subtitle="Review skill submissions from department members" />
+      <PageHeader
+        title="Department Skills"
+        subtitle="Author SKILL.md-based skills and review department submissions"
+        extra={
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => setAuthorOpen(true)}
+          >
+            Author new skill
+          </Button>
+        }
+      />
+
+      <SkillAuthorModal
+        open={authorOpen}
+        onClose={() => setAuthorOpen(false)}
+      />
 
       {/* ---- compact stat counters ---- */}
       <div

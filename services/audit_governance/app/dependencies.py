@@ -10,7 +10,9 @@ async def get_session(request: Request) -> AsyncSession:
     session = request.app.state.session_factory()
     try:
         await session.execute(
-            text("SET search_path TO governance, identity, public")
+            text(
+                "SET search_path TO governance, identity, workspaces, public"
+            )
         )
         yield session
     finally:

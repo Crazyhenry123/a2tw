@@ -166,7 +166,7 @@ def test_per_agent_module_has_required_symbols():
     assert "SYSTEM_PROMPT" in mod
     assert 'MODEL_ID = "us.anthropic.claude-sonnet-4-6-v1"' in mod
     assert 'REGION = "us-east-1"' in mod
-    assert "def build_agent(tools=None)" in mod
+    assert "def build_agent(tools=None, conversation_manager=None)" in mod
     # Skills rendered as JSON list literal
     assert '"00000000-0000-0000-0000-00000000a001"' in mod
 

@@ -58,7 +58,10 @@ def create_app() -> FastAPI:
     )
     setup_app_middleware(app)
 
-    from app.routers import health, audit, usage, cost, permission_requests, compliance
+    from app.routers import (
+        health, audit, usage, cost, permission_requests, compliance,
+        package_escalations,
+    )
 
     app.include_router(health.router)
     app.include_router(audit.router, prefix="/api/v1")
@@ -66,6 +69,7 @@ def create_app() -> FastAPI:
     app.include_router(cost.router, prefix="/api/v1")
     app.include_router(permission_requests.router, prefix="/api/v1")
     app.include_router(compliance.router, prefix="/api/v1")
+    app.include_router(package_escalations.router, prefix="/api/v1")
 
     return app
 

@@ -220,6 +220,63 @@ export function useBuildPackage(
   });
 }
 
+// ── Phase 5.3/5.4: sandbox verification ──
+
+export interface VerificationProbe {
+  name: string;
+  passed: boolean;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+}
+
+export interface PackageVerification {
+  pkg_id: string;
+  passed: boolean;
+  probes: VerificationProbe[];
+  duration_ms: number;
+  error: string | null;
+  content_hash?: string;
+}
+
+export interface LatestVerification {
+  exists: boolean;
+  passed?: boolean;
+  content_hash?: string;
+  package_content_hash?: string;
+  stale?: boolean;
+  probes?: VerificationProbe[];
+  duration_ms?: number;
+  error?: string | null;
+  verified_at?: string | null;
+  verified_by?: string | null;
+}
+
+export function useLatestVerification(pkgId: string | undefined) {
+  return useQuery({
+    queryKey: ['packages', 'verify', pkgId],
+    queryFn: () =>
+      apiClient
+        .get<LatestVerification>(`/api/v1/packages/${pkgId}/verify`)
+        .then((r) => r.data),
+    enabled: !!pkgId,
+  });
+}
+
+export function useVerifyPackage(): UseMutationResult<PackageVerification, Error, string> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (pkgId: string) =>
+      apiClient
+        .post<PackageVerification>(`/api/v1/packages/${pkgId}/verify`)
+        .then((r) => r.data),
+    onSuccess: (_, pkgId) => {
+      qc.invalidateQueries({ queryKey: ['packages', 'verify', pkgId] });
+    },
+  });
+}
+
 export function useValidatePackage(): UseMutationResult<ValidationResult, Error, string> {
   return useMutation({
     mutationFn: (pkgId: string) =>

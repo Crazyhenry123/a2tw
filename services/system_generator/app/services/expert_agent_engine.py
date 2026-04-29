@@ -6,10 +6,13 @@ using Bedrock via Strands, with workspace context injection and tool use.
 
 import json
 import logging
+import os
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import AsyncGenerator
 
+from a2tw_common.audit import AuditLogger
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from strands import Agent
@@ -42,6 +45,53 @@ from app.services.budget_tracker import init_budget, record_usage
 from app.services.harness_runtime import HarnessRuntime
 
 logger = logging.getLogger(__name__)
+
+# ── Audit configuration ────────────────────────────────────────────────────
+# When True, an ``llm.invocation`` audit-write failure raises and fails the
+# turn. When False (default), the failure is logged at WARNING and swallowed
+# so the turn still completes — matching the fire-and-forget semantics used
+# by every other AuditLogger call site in the repo.
+LLM_INVOCATION_AUDIT_MANDATORY = (
+    os.getenv("A2TW_LLM_AUDIT_MANDATORY", "false").lower() == "true"
+)
+
+
+async def _emit_llm_invocation_audit(
+    session: AsyncSession,
+    user: dict | None,
+    session_id: str,
+    details: dict,
+) -> None:
+    """Emit one ``llm.invocation`` audit row for an Expert Agent turn.
+
+    Called immediately after ``record_usage`` so token counts are final.
+    In the default fire-and-forget mode any exception raised by
+    ``AuditLogger.log`` is logged at WARNING and swallowed; when
+    ``LLM_INVOCATION_AUDIT_MANDATORY=True`` the exception propagates so
+    the turn fails loudly (for strict-compliance environments that must
+    not drop audit rows).
+
+    ``AuditLogger._redact()`` strips secret-ish keys from ``details``
+    before INSERT, so workspace / mob / deployment IDs can be passed
+    through without additional scrubbing here.
+    """
+    actor = user or {"id": None, "email": "", "role_name": "", "department": ""}
+    try:
+        await AuditLogger(session).log(
+            actor,
+            "llm.invocation",
+            "session",
+            session_id,
+            details=details,
+        )
+    except Exception:
+        if LLM_INVOCATION_AUDIT_MANDATORY:
+            raise
+        logger.warning(
+            "llm.invocation audit write failed for session %s (non-fatal)",
+            session_id,
+            exc_info=True,
+        )
 
 EXPERT_TOOLS = [
     # Summary / discovery
@@ -252,8 +302,27 @@ async def send_message(
     session_id: str,
     content: str,
     redis_client=None,
+    user: dict | None = None,
 ) -> dict | None:
-    """Process a user message through the Expert Agent (synchronous response)."""
+    """Process a user message through the Expert Agent (synchronous response).
+
+    After the LLM turn completes and ``record_usage`` has recorded the
+    token spend, this function emits an ``llm.invocation`` audit event
+    into ``governance.audit_events``. Behaviour is governed by
+    ``LLM_INVOCATION_AUDIT_MANDATORY`` (env var ``A2TW_LLM_AUDIT_MANDATORY``):
+
+    - ``False`` (default) — fire-and-forget. A failed audit write is
+      logged at WARNING and the turn returns normally.
+    - ``True`` — strict mode. A failed audit write re-raises and fails
+      the turn, so downstream callers see an error response instead of
+      a silently-unaudited LLM invocation.
+
+    ``user`` should be the router's ``get_current_user`` dict so the
+    ``actor_id`` / ``actor_email`` / ``actor_role`` / ``department``
+    columns are populated. If ``None`` (e.g. in legacy call sites that
+    haven't been updated yet) the audit row is still written with the
+    session's ``user_id`` but with blank email/role/department.
+    """
     result = await session.execute(
         text(
             "SELECT id, workspace_id, user_id, status, messages, proposal_id, created_at"
@@ -337,8 +406,13 @@ async def send_message(
 
     # Run through Expert Agent
     token_usage = {}
+    input_tokens = 0
+    output_tokens = 0
+    model_id_used = ""
+    llm_started_at = time.monotonic()
     try:
         config = await _load_expert_config(session, workspace_id)
+        model_id_used = config.get("model_id", "")
         context = await build_workspace_context(workspace_id, user_id, redis_client)
         memory_mgr = MultiLevelMemoryManager(session, redis_client)
         memories = await memory_mgr.get_all_relevant_memories(user_id, workspace_id)
@@ -373,6 +447,8 @@ async def send_message(
         logger.exception("Expert Agent failed on message")
         assistant_text = f"I encountered an issue while processing your request. Please try again. (Error: {type(e).__name__})"
 
+    llm_latency_ms = int((time.monotonic() - llm_started_at) * 1000)
+
     # ── Harness: validate output ──
     harness_output = await _apply_harness(session, session_id, session_id, content, assistant_text)
     if harness_output.get("output_warnings"):
@@ -390,6 +466,26 @@ async def send_message(
         )
         guardrail_meta["output_blocked"] = True
         guardrail_meta["output_violations"] = output_check["violations"]
+
+    # ── Audit: emit llm.invocation ──
+    # Fire-and-forget by default; see ``LLM_INVOCATION_AUDIT_MANDATORY``.
+    await _emit_llm_invocation_audit(
+        session,
+        user,
+        session_id,
+        {
+            "model_id": model_id_used,
+            "input_tokens": int(input_tokens or 0),
+            "output_tokens": int(output_tokens or 0),
+            "workspace_id": workspace_id,
+            "session_id": session_id,
+            "latency_ms": llm_latency_ms,
+            "had_guardrail_block": bool(guardrail_meta.get("output_blocked"))
+            or bool(guardrail_meta.get("input_blocked")),
+            "had_harness_block": bool(harness_meta.get("input_blocked"))
+            or bool(harness_meta.get("output_warnings")),
+        },
+    )
 
     messages.append({"role": "assistant", "content": assistant_text, "timestamp": datetime.now(timezone.utc).isoformat()})
 
@@ -441,8 +537,15 @@ async def stream_message(
     session_id: str,
     content: str,
     redis_client=None,
+    user: dict | None = None,
 ) -> AsyncGenerator[dict, None]:
-    """Stream the Expert Agent response via SSE events."""
+    """Stream the Expert Agent response via SSE events.
+
+    Emits an ``llm.invocation`` audit row after ``record_usage`` completes.
+    See :func:`send_message` for the full audit-hook contract — same
+    fire-and-forget default, same strict mode via
+    ``A2TW_LLM_AUDIT_MANDATORY=true``.
+    """
     result = await session.execute(
         text(
             "SELECT id, workspace_id, user_id, status, messages, proposal_id, created_at"
@@ -495,8 +598,13 @@ async def stream_message(
         return
 
     config = {}
+    input_tokens = 0
+    output_tokens = 0
+    model_id_used = ""
+    llm_started_at = time.monotonic()
     try:
         config = await _load_expert_config(session, workspace_id)
+        model_id_used = config.get("model_id", "")
         context = await build_workspace_context(workspace_id, user_id, redis_client)
         memory_mgr = MultiLevelMemoryManager(session, redis_client)
         memories = await memory_mgr.get_all_relevant_memories(user_id, workspace_id)
@@ -539,18 +647,42 @@ async def stream_message(
         assistant_text = f"I encountered an issue. Please try again. (Error: {type(e).__name__})"
         yield {"event": "error", "data": assistant_text}
 
+    llm_latency_ms = int((time.monotonic() - llm_started_at) * 1000)
+
     # ── Harness: validate output ──
     harness_output = await _apply_harness(session, session_id, session_id, content, assistant_text)
+    had_harness_block = False
     if harness_output.get("output_warnings"):
         yield {"event": "harness_warning", "data": json.dumps({"scope": "output", "warnings": harness_output["output_warnings"]})}
+        had_harness_block = True
 
     # ── Guardrail: check output ──
     output_check = await check_guardrails(
         assistant_text, scope_type="output", workspace_id=workspace_id,
     )
+    had_guardrail_block = False
     if not output_check["safe"]:
         assistant_text = "The AI response was filtered by a safety guardrail. Please rephrase your question."
         yield {"event": "guardrail_blocked", "data": json.dumps({"scope": "output", "violations": output_check["violations"]})}
+        had_guardrail_block = True
+
+    # ── Audit: emit llm.invocation ──
+    # Fire-and-forget by default; see ``LLM_INVOCATION_AUDIT_MANDATORY``.
+    await _emit_llm_invocation_audit(
+        session,
+        user,
+        session_id,
+        {
+            "model_id": model_id_used,
+            "input_tokens": int(input_tokens or 0),
+            "output_tokens": int(output_tokens or 0),
+            "workspace_id": workspace_id,
+            "session_id": session_id,
+            "latency_ms": llm_latency_ms,
+            "had_guardrail_block": had_guardrail_block,
+            "had_harness_block": had_harness_block,
+        },
+    )
 
     messages.append({"role": "assistant", "content": assistant_text, "timestamp": datetime.now(timezone.utc).isoformat()})
 

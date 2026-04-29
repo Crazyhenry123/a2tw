@@ -28,3 +28,7 @@ class DeploymentResponse(BaseModel):
     # invoked. Let the timeline UI surface "retry #N of step X".
     checkpoint_step: str | None = None
     retry_count: int = 0
+    # Populated when the deployment is soft-deleted via DELETE /deployments/{id}.
+    # Surfaced so ``?include_deleted=true`` list responses can render
+    # "deleted at <ts>" in the UI.
+    deleted_at: datetime | None = None

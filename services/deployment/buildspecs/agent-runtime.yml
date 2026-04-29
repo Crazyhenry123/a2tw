@@ -1,0 +1,39 @@
+# services/deployment/buildspecs/agent-runtime.yml
+# Producer of the AgentCore code bundle: pip-install requirements.txt into
+# vendor/, flatten so imports resolve at the zip root, run a preflight
+# import so a bad layer fails this build rather than a 30s init timeout
+# at invoke time.
+#
+# Source shape: CodeBuild unzips ``packages/{pkg_id}/src.zip`` into
+# CODEBUILD_SRC_DIR. The orchestrator writes requirements.txt into that
+# zip before start_build, so it's present at the working root.
+#
+# Artifact shape: CodeBuild packages files under CODEBUILD_SRC_DIR into
+# ``runtime-bundles/{deployment_id}.zip`` — filename comes from
+# artifactsOverride.name at StartBuild time.
+version: 0.2
+env:
+  variables:
+    PYTHONDONTWRITEBYTECODE: "1"
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+  build:
+    commands:
+      - set -euxo pipefail
+      - cd "$CODEBUILD_SRC_DIR"
+      - test -f entry_point.py || { echo "missing entry_point.py at zip root" ; exit 1; }
+      - test -f requirements.txt || { echo "missing requirements.txt at zip root" ; exit 1; }
+      - python -m pip install --upgrade pip
+      - pip install --target vendor --upgrade -r requirements.txt
+      # Flatten vendor/ into the zip root so generated code can `import bedrock_agentcore`.
+      - 'for dir in vendor/*/ ; do cp -R "$dir." . ; done'
+      - 'for f in vendor/*.py ; do [ -e "$f" ] && cp "$f" . ; done || true'
+      - rm -rf vendor
+      # Preflight — if this fails, the zip is broken; fail the build now.
+      - python -c "import bedrock_agentcore, strands; print('preflight ok')"
+artifacts:
+  files:
+    - '**/*'
+  base-directory: .

@@ -20,6 +20,10 @@ class SystemGeneratorConfig(BaseSettings):
     # service for inspect/rebuild. In ECS the value is overridden to
     # the internal service DNS.
     deployment_service_url: str = "http://localhost:8005"
+    # Phase 5.1c: the repair agent's escalate_to_admin tool POSTs to
+    # audit-governance when it hits an unfixable finding (unauthorized
+    # skill, dept_unknown, etc.).
+    audit_governance_service_url: str = "http://localhost:8008"
     bedrock_region: str = "us-east-1"
     default_model_id: str = "us.anthropic.claude-opus-4-6-v1"
     # Tool Coding Agent (Phase 3 of dept-admin workstation).

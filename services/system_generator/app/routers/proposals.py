@@ -60,6 +60,150 @@ def _row_to_response(row: dict) -> dict:
     }
 
 
+@router.get("")
+async def list_workspace_proposals(
+    workspace_id: str = Query(..., description="Workspace UUID"),
+    session: AsyncSession = Depends(get_session),
+    user: dict = Depends(get_current_user),
+):
+    """List every proposal for a workspace, newest-first.
+
+    Lightweight summary only — full architecture + orchestration plan
+    are intentionally NOT in the response. The UI renders these as a
+    history table; ``GET /proposals/{id}`` returns the full payload
+    when the user clicks into one. This keeps the list small even on
+    long-running workspaces.
+
+    Ownership: level <= 1 sees every proposal; users see only the
+    ones whose session they own.
+    """
+    where = "sp.workspace_id = :wid"
+    params: dict = {"wid": workspace_id}
+    if user["role_level"] > 1:
+        where += " AND gs.user_id = :uid"
+        params["uid"] = user["id"]
+    q = (
+        "SELECT sp.id::text AS id, sp.workspace_id::text AS workspace_id, "
+        "       sp.session_id::text AS session_id, sp.version, "
+        "       sp.system_type, sp.status::text AS status, "
+        "       sp.created_at, sp.confirmed_at, "
+        "       COALESCE(sp.architecture->>'description', "
+        "                sp.architecture->>'system_type') AS summary "
+        "  FROM generator.system_proposals sp "
+        "  JOIN generator.generation_sessions gs ON sp.session_id = gs.id "
+        " WHERE " + where +
+        " ORDER BY sp.created_at DESC LIMIT 50"
+    )
+    rows = (await session.execute(text(q), params)).mappings().all()
+    return [
+        {
+            "id": r["id"],
+            "workspace_id": r["workspace_id"],
+            "session_id": r["session_id"],
+            "version": r["version"],
+            "system_type": r["system_type"],
+            "status": r["status"],
+            "summary": r["summary"],
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            "confirmed_at": (
+                r["confirmed_at"].isoformat() if r["confirmed_at"] else None
+            ),
+        }
+        for r in rows
+    ]
+
+
+@router.put("/{proposal_id}")
+async def update_proposal(
+    proposal_id: str,
+    body: dict,
+    session: AsyncSession = Depends(get_session),
+    user: dict = Depends(get_current_user),
+):
+    """Persist an edited ProposalV2 body.
+
+    The editor autosaves on every keystroke + flushes on Confirm. The
+    body is a ProposalV2 dict; we store it whole in the ``architecture``
+    JSONB column (same place ``load_v2_from_row`` reads from) and
+    mirror ``topology`` + ``orchestration_plan`` side fields so legacy
+    readers still work.
+
+    If the proposal is ``confirmed`` and the edit touches anything
+    meaningful, flip it back to ``draft`` so a re-confirm is required
+    before the package can rebuild (mirrors the PackageReviewPage
+    "editing a signed file reverts to built" invariant).
+    """
+    require_write_permission(user, "generator", "create")
+    row = await _load_proposal_row(session, proposal_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    if not _ownership_ok(row, user):
+        raise HTTPException(status_code=404, detail="Proposal not found")
+
+    # Accept a top-level ProposalV2 body. Frontend always sends the
+    # whole object; we validate minimal structure and let the scanner
+    # catch semantic issues at confirm time.
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="Body must be a JSON object.")
+    architecture = dict(body)
+    # Pin internal identifiers — the client can't rename a proposal
+    # by sneaking alternate ids into the body.
+    architecture["id"] = str(row["id"])
+    architecture["workspace_id"] = str(row["workspace_id"])
+    architecture["session_id"] = str(row["session_id"])
+
+    topology = architecture.get("topology") or {}
+    orchestration_plan = {
+        "flow": (topology.get("connections") or []),
+        "entry_point": topology.get("entry_agent"),
+        "max_iterations": architecture.get("max_iterations", 5),
+    }
+    resource_estimate = architecture.get("resource_estimate") or row["resource_estimate"] or {}
+    # generator.system_type is a Postgres ENUM with only three values
+    # (multi_agent, workflow, hybrid). The v2 proposal's free-form
+    # system_type string (e.g. "SOP-to-SaaS Generator — ...") lives
+    # inside the architecture JSONB; the column column gets the
+    # collapsed enum. Mirrors _infer_enum_system_type in proposal_builder.
+    v2_system_type = (architecture.get("system_type") or "").lower()
+    if "workflow" in v2_system_type:
+        system_type_enum = "workflow"
+    elif "hybrid" in v2_system_type:
+        system_type_enum = "hybrid"
+    else:
+        system_type_enum = "multi_agent"
+
+    # Revert to draft when editing a confirmed proposal — forces a
+    # re-confirm so the package rebuild has fresh content.
+    new_status = row["status"]
+    if new_status == "confirmed":
+        new_status = "draft"
+
+    await session.execute(text(
+        "UPDATE generator.system_proposals "
+        "   SET architecture = CAST(:arch AS jsonb), "
+        "       orchestration_plan = CAST(:op AS jsonb), "
+        "       resource_estimate = CAST(:re AS jsonb), "
+        "       system_type = CAST(:st AS generator.system_type), "
+        "       status = CAST(:status AS generator.proposal_status) "
+        " WHERE id = :id"
+    ), {
+        "arch": json.dumps(architecture),
+        "op": json.dumps(orchestration_plan),
+        "re": json.dumps(resource_estimate),
+        "st": system_type_enum,
+        "status": new_status,
+        "id": proposal_id,
+    })
+    await session.commit()
+
+    updated_row = await _load_proposal_row(session, proposal_id)
+    if updated_row is None:
+        # Shouldn't happen — row exists since we just updated it — but
+        # fail explicit instead of returning None.
+        raise HTTPException(status_code=500, detail="Update row vanished.")
+    return _row_to_response(updated_row)
+
+
 @router.get("/{proposal_id}", response_model=ProposalResponse)
 async def get_proposal(
     proposal_id: str,

@@ -23,6 +23,13 @@ class DeploymentRef:
     workspace_id: str
     status: str
     agentcore_resources: dict[str, Any]
+    # Human-readable labels pulled from joined workspace + proposal
+    # tables. Optional because single-row lookups (``get_deployment``)
+    # don't always join; the list endpoint populates them.
+    workspace_name: str | None = None
+    proposal_id: str | None = None
+    system_type: str | None = None
+    started_at: str | None = None
 
     @property
     def runtime_id(self) -> str | None:
@@ -76,22 +83,29 @@ async def list_user_deployments(
     role_level: int,
     limit: int = 100,
 ) -> list[DeploymentRef]:
-    """List deployments the user can monitor. Admins (level <= 1) see all."""
+    """List deployments the user can monitor. Admins (level <= 1) see all.
+
+    Joins workspace + proposal so the caller can render a human-readable
+    label (``WorkspaceName · Proposal type · started ...``) instead of a
+    UUID + runtime_id slug in the dropdown. Left joins so a deployment
+    whose proposal was deleted still appears with graceful fallbacks.
+    """
+    base_select = (
+        "SELECT d.id::text AS id, d.user_id::text AS user_id, "
+        "       d.workspace_id::text AS workspace_id, d.status, "
+        "       COALESCE(d.agentcore_resources, '{}'::jsonb) AS resources, "
+        "       d.started_at, d.proposal_id::text AS proposal_id, "
+        "       w.name AS workspace_name, "
+        "       p.system_type AS system_type "
+        "  FROM deployments.deployments d "
+        "  LEFT JOIN workspaces.workspaces w ON w.id = d.workspace_id "
+        "  LEFT JOIN generator.system_proposals p ON p.id = d.proposal_id "
+    )
     if role_level <= 1:
-        q = (
-            "SELECT id::text, user_id::text, workspace_id::text, status, "
-            "COALESCE(agentcore_resources, '{}'::jsonb) AS resources "
-            "FROM deployments.deployments "
-            "ORDER BY started_at DESC LIMIT :limit"
-        )
+        q = base_select + " ORDER BY d.started_at DESC LIMIT :limit"
         params = {"limit": limit}
     else:
-        q = (
-            "SELECT id::text, user_id::text, workspace_id::text, status, "
-            "COALESCE(agentcore_resources, '{}'::jsonb) AS resources "
-            "FROM deployments.deployments WHERE user_id = :uid "
-            "ORDER BY started_at DESC LIMIT :limit"
-        )
+        q = base_select + " WHERE d.user_id = :uid ORDER BY d.started_at DESC LIMIT :limit"
         params = {"uid": user_id, "limit": limit}
 
     rows = (await session.execute(text(q), params)).mappings().all()
@@ -102,6 +116,12 @@ async def list_user_deployments(
             workspace_id=r["workspace_id"],
             status=r["status"],
             agentcore_resources=r["resources"] or {},
+            workspace_name=r.get("workspace_name"),
+            proposal_id=r.get("proposal_id"),
+            system_type=r.get("system_type"),
+            started_at=(
+                r["started_at"].isoformat() if r.get("started_at") else None
+            ),
         )
         for r in rows
     ]

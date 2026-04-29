@@ -38,6 +38,7 @@ const deptMenuItems: MenuProps['items'] = [
     children: [
       { key: '/dept/cedar-policies', icon: <FileProtectOutlined />, label: 'Cedar Policies' },
       { key: '/dept/policy-gate', icon: <AuditOutlined />, label: 'Policy Gate' },
+      { key: '/dept/escalations', icon: <BellOutlined />, label: 'Escalations' },
     ],
   },
 ];

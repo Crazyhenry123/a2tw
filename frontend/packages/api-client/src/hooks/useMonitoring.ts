@@ -9,6 +9,10 @@ export interface MonitoringDeployment {
   runtime_id: string | null;
   endpoint_id: string | null;
   has_runtime: boolean;
+  workspace_name?: string | null;
+  proposal_id?: string | null;
+  system_type?: string | null;
+  started_at?: string | null;
 }
 
 export interface MetricSeries {

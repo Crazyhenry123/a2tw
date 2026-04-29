@@ -15,12 +15,30 @@ export interface Deployment {
   error?: string | null;
   checkpoint_step?: string | null;
   retry_count?: number;
+  // Populated on soft-delete (`DELETE /api/v1/deployments/{id}`). The
+  // backend only returns rows with a non-null `deleted_at` when the
+  // caller passes `?include_deleted=true` — otherwise deleted rows are
+  // filtered out. UIs that enable the toggle should style these
+  // distinctly so the user knows why the row is there.
+  deleted_at: string | null;
 }
 
-export function useDeployments() {
+export function useDeployments(params?: { includeDeleted?: boolean }) {
+  const includeDeleted = params?.includeDeleted ?? false;
   return useQuery({
-    queryKey: ['deployments'],
-    queryFn: () => apiClient.get<Deployment[]>('/api/v1/deployments').then((r) => r.data),
+    // Key varies by toggle so React Query caches each view independently.
+    // Delete mutations invalidate the `['deployments']` prefix which still
+    // refreshes both cached views. Existing callers that invoke
+    // `useDeployments()` with no args keep their previous behaviour —
+    // same URL, same rows, no deleted — under a new cache key
+    // `['deployments', false]`.
+    queryKey: ['deployments', includeDeleted],
+    queryFn: () =>
+      apiClient
+        .get<Deployment[]>('/api/v1/deployments', {
+          params: includeDeleted ? { include_deleted: true } : undefined,
+        })
+        .then((r) => r.data),
   });
 }
 

@@ -33,6 +33,16 @@ class DeploymentConfig(BaseSettings):
     # Where CodeBuild writes the built lambda.zip + function_arn.txt.
     tool_lambda_build_output_bucket: str = ""
 
+    # Agent-runtime build pipeline — per-deployment arm64 bundle.
+    # AgentCore does NOT pip-install on cold start, so we produce the
+    # zip with deps vendored at build time (see spec 2026-04-28).
+    agent_runtime_codebuild_project: str = "a2tw-agent-runtime-build"
+    # S3 key prefix under deployment_artifacts_bucket where built
+    # runtime bundles land. The orchestrator expects the key to be
+    # f"{agent_runtime_bundles_prefix}/{deployment_id}.zip" so the
+    # deploy step can reference it without listing S3.
+    agent_runtime_bundles_prefix: str = "runtime-bundles"
+
     @property
     def pg_dsn(self) -> str:
         return f"postgresql+asyncpg://{self.pg_user}:{self.pg_password}@{self.pg_host}:{self.pg_port}/{self.pg_database}"

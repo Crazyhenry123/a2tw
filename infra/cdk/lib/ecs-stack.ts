@@ -331,6 +331,8 @@ export class EcsStack extends cdk.Stack {
       A2TW_TOOL_CODER_BUCKET: artifactsBucket.bucketName,
       A2TW_TOOL_LAMBDA_BUILD_OUTPUT_BUCKET: artifactsBucket.bucketName,
       A2TW_TOOL_LAMBDA_CODEBUILD_PROJECT: 'a2tw-tool-lambda-build',
+      A2TW_AGENT_RUNTIME_CODEBUILD_PROJECT: `a2tw-${cfg.envName}-agent-runtime-build`,
+      A2TW_AGENT_RUNTIME_BUNDLES_PREFIX: 'runtime-bundles',
       // Execution role must be created out-of-band by
       // services/deployment/codebuild/bootstrap-tool-lambda-codebuild.sh.
       // Leaving empty here defers resolution to service startup, which will
@@ -345,6 +347,11 @@ export class EcsStack extends cdk.Stack {
       A2TW_GUARDRAIL_SERVICE_URL: albUrl,
       A2TW_OBSERVABILITY_SERVICE_URL: albUrl,
       A2TW_AUDIT_SERVICE_URL: albUrl,
+      // Phase 5.1c: system-generator reads this for escalate_to_admin.
+      // It's the same ALB — audit-governance lives under /api/v1/
+      // like every other service — but the Pydantic field is separate
+      // so a future split-stack can override it.
+      A2TW_AUDIT_GOVERNANCE_SERVICE_URL: albUrl,
     };
   }
 

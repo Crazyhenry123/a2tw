@@ -56,6 +56,15 @@ function _isTerminal(status: RepairJobStatus | undefined): boolean {
   return status === 'succeeded' || status === 'failed' || status === 'cancelled';
 }
 
+// Shape mirrored from VerificationProbe — kept local to avoid a
+// circular dependency on the package page's types.
+interface VerifyFailureHint {
+  name: string;
+  exit_code: number;
+  stderr?: string;
+  stdout?: string;
+}
+
 interface PackageRepairCardProps {
   pkgId: string;
   manifest: PackageManifest;
@@ -64,14 +73,21 @@ interface PackageRepairCardProps {
   // the parent passes an inline closure that captures changing state,
   // memoize with ``useCallback`` to avoid identity churn.
   onFinished?: () => void;
+  // Failing sandbox probes from latest verification. When present with
+  // no manifest findings, we still render the "Ask expert to fix" CTA
+  // — the repair agent can address runtime errors too, not just
+  // build-time skill/validator errors.
+  verificationFailures?: VerifyFailureHint[];
 }
 
 export default function PackageRepairCard({
-  pkgId, manifest, onFinished,
+  pkgId, manifest, onFinished, verificationFailures,
 }: PackageRepairCardProps) {
   const skillErrs = manifest.skill_authorization_errors ?? [];
   const validatorErrs = manifest.validation_errors ?? [];
-  const hasFindings = skillErrs.length > 0 || validatorErrs.length > 0;
+  const verifyErrs = verificationFailures ?? [];
+  const hasFindings =
+    skillErrs.length > 0 || validatorErrs.length > 0 || verifyErrs.length > 0;
 
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const enqueue = useEnqueueRepairJob();
@@ -132,7 +148,9 @@ export default function PackageRepairCard({
     return (
       <RunningJobView
         job={job}
-        findingsCount={skillErrs.length + validatorErrs.length}
+        findingsCount={
+          skillErrs.length + validatorErrs.length + verifyErrs.length
+        }
       />
     );
   }
@@ -142,6 +160,14 @@ export default function PackageRepairCard({
       <TerminalJobView
         job={job}
         onDismiss={() => setActiveJobId(null)}
+        onRetry={async () => {
+          // Clear the prior job's terminal card so the progress view
+          // can take over when the new one picks up. ``handleStart``
+          // enqueues a fresh repair_job row on the same package.
+          setActiveJobId(null);
+          await handleStart();
+        }}
+        retryStarting={enqueue.isPending}
       />
     );
   }
@@ -151,6 +177,7 @@ export default function PackageRepairCard({
     <FindingsListView
       skillErrs={skillErrs}
       validatorErrs={validatorErrs}
+      verifyErrs={verifyErrs}
       onStart={handleStart}
       starting={enqueue.isPending}
     />
@@ -160,14 +187,18 @@ export default function PackageRepairCard({
 // ── Sub-views ──
 
 function FindingsListView({
-  skillErrs, validatorErrs, onStart, starting,
+  skillErrs, validatorErrs, verifyErrs, onStart, starting,
 }: {
   skillErrs: PackageManifest['skill_authorization_errors'];
   validatorErrs: PackageManifest['validation_errors'];
+  verifyErrs: VerifyFailureHint[];
   onStart: () => void;
   starting: boolean;
 }) {
-  const total = (skillErrs?.length ?? 0) + (validatorErrs?.length ?? 0);
+  const total =
+    (skillErrs?.length ?? 0)
+    + (validatorErrs?.length ?? 0)
+    + verifyErrs.length;
   return (
     <Alert
       type="warning"
@@ -217,6 +248,19 @@ function FindingsListView({
                         <Text type="secondary"> — {e.message}</Text>
                       </div>
                     ))}
+                    {verifyErrs.map((e, i) => {
+                      const head = (e.stderr || e.stdout || '').split('\n')
+                        .find((ln) => ln.trim().length > 0) || '(no output)';
+                      return (
+                        <div key={`ver${i}`} style={{ fontSize: 12 }}>
+                          <Tag color="red">sandbox</Tag>
+                          <Text code>{e.name}</Text>
+                          <Text type="secondary">
+                            {' '}· exit {e.exit_code} — {head.slice(0, 160)}
+                          </Text>
+                        </div>
+                      );
+                    })}
                   </Space>
                 ),
               },
@@ -326,9 +370,11 @@ function RunningJobView({ job, findingsCount }: {
   );
 }
 
-function TerminalJobView({ job, onDismiss }: {
+function TerminalJobView({ job, onDismiss, onRetry, retryStarting }: {
   job: RepairJob;
   onDismiss: () => void;
+  onRetry?: () => void;
+  retryStarting?: boolean;
 }) {
   const success = job.status === 'succeeded';
   const remaining = job.outcome?.final_findings?.length ?? 0;
@@ -336,6 +382,18 @@ function TerminalJobView({ job, onDismiss }: {
   const usd = job.outcome?.budget_spent?.usd ?? 0;
   const reason = job.outcome?.stopped_reason;
   const transcript = job.outcome?.transcript ?? [];
+  // "Try again" only makes sense when the repair genuinely stopped
+  // early (iteration cap, plateau, agent error). When the agent
+  // declared all findings unfixable-by-humans-only, another pass
+  // won't help — keep the button hidden so the user isn't nudged
+  // toward pointless retries.
+  const canRetry =
+    !success
+    && !!onRetry
+    && (reason?.includes('MAX_REPAIR_ITERATIONS')
+        || reason?.includes('plateau')
+        || reason?.startsWith('agent error')
+        || false);
 
   return (
     <Alert
@@ -365,6 +423,24 @@ function TerminalJobView({ job, onDismiss }: {
           {reason && !success && (
             <div style={{ marginTop: 6 }}>
               <Text style={{ fontSize: 12 }}>{reason}</Text>
+            </div>
+          )}
+          {canRetry && (
+            <div style={{ marginTop: 10 }}>
+              <Button
+                type="primary"
+                size="small"
+                icon={<RobotOutlined />}
+                loading={retryStarting}
+                onClick={onRetry}
+              >
+                Try again (fresh repair run)
+              </Button>
+              <Text type="secondary" style={{ fontSize: 11, marginLeft: 8 }}>
+                Starts a new attempt from the current package. The
+                agent begins with Sonnet again and may escalate to
+                Opus — independent iteration budget.
+              </Text>
             </div>
           )}
           {transcript.length > 0 && (

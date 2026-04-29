@@ -19,10 +19,21 @@ GUARDRAIL_IDS = {{ agent.guardrails | list | tojson }}
 GATEWAY_ALLOWLIST = {{ agent.gateway_allowlist | list | tojson }}
 
 
-def build_agent(tools=None) -> Agent:
+def build_agent(tools=None, conversation_manager=None) -> Agent:
+    """Build the Agent for this persona.
+
+    ``conversation_manager`` is optional; when set, Strands uses it to
+    bound multi-turn context. The entry point passes a
+    SlidingWindowConversationManager to the entry agent so chat
+    sessions don't blow the model's context window. Executor / serial
+    agents are constructed without one.
+    """
     model = BedrockModel(model_id=MODEL_ID, region_name=REGION)
-    return Agent(
-        model=model,
-        system_prompt=SYSTEM_PROMPT,
-        tools=tools or [],
-    )
+    kwargs = {
+        "model": model,
+        "system_prompt": SYSTEM_PROMPT,
+        "tools": tools or [],
+    }
+    if conversation_manager is not None:
+        kwargs["conversation_manager"] = conversation_manager
+    return Agent(**kwargs)

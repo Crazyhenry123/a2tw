@@ -368,20 +368,14 @@ INSERT INTO generator.expert_agent_configs (workspace_id, model_id, temperature,
 ON CONFLICT (workspace_id) DO NOTHING;
 
 -- =========================================================================
--- 6. GUARDRAILS (10)
+-- 6. GUARDRAILS — intentionally empty
 -- =========================================================================
-INSERT INTO guardrails.guardrail_configs (id, owner_id, scope_type, name, rules, is_mandatory) VALUES
-('d0000000-0000-0000-0050-000000000001', '00000000-0000-0000-0000-000000000100', 'input'::guardrails.scope_type, 'PII Detection', '{"block_pii":true,"pii_types":["ssn","credit_card","phone","email"]}'::jsonb, true),
-('d0000000-0000-0000-0050-000000000002', '00000000-0000-0000-0000-000000000100', 'input'::guardrails.scope_type, 'Prompt Injection Protection', '{"detect_injection":true,"max_input_length":10000}'::jsonb, true),
-('d0000000-0000-0000-0050-000000000003', '00000000-0000-0000-0000-000000000100', 'output'::guardrails.scope_type, 'Content Safety', '{"block_harmful":true,"block_bias":true,"require_citations":false}'::jsonb, true),
-('d0000000-0000-0000-0050-000000000004', '00000000-0000-0000-0000-000000000100', 'output'::guardrails.scope_type, 'Data Leakage Prevention', '{"block_internal_data":true,"block_credentials":true}'::jsonb, true),
-('d0000000-0000-0000-0050-000000000005', 'd0000000-0000-0000-0001-000000000001', 'behavioral'::guardrails.scope_type, 'Engineering Tool Whitelist', '{"allowed_tools":["code_writer","code_reviewer","test_generator","ci_trigger","git_diff_analyzer"]}'::jsonb, false),
-('d0000000-0000-0000-0050-000000000006', 'd0000000-0000-0000-0001-000000000006', 'behavioral'::guardrails.scope_type, 'Security Agent Boundaries', '{"max_retries":3,"cost_limit_usd":10,"rate_limit":100}'::jsonb, false),
-('d0000000-0000-0000-0050-000000000007', 'd0000000-0000-0000-0002-000000000001', 'behavioral'::guardrails.scope_type, 'Analytics Data Access', '{"allowed_schemas":["analytics","public"],"blocked_tables":["identity.users"]}'::jsonb, false),
-('d0000000-0000-0000-0050-000000000008', 'd0000000-0000-0000-0002-000000000002', 'output'::guardrails.scope_type, 'Report Format Compliance', '{"require_summary":true,"max_output_length":50000,"format":"markdown"}'::jsonb, false),
-('d0000000-0000-0000-0050-000000000009', 'd0000000-0000-0000-0003-000000000001', 'input'::guardrails.scope_type, 'Customer Data Protection', '{"mask_customer_names":true,"block_financial_data":true}'::jsonb, true),
-('d0000000-0000-0000-0050-000000000010', 'd0000000-0000-0000-0003-000000000009', 'behavioral'::guardrails.scope_type, 'Compliance Agent Rules', '{"require_audit_trail":true,"approval_for_external_calls":true}'::jsonb, false)
-ON CONFLICT (id) DO NOTHING;
+-- Per product decision: guardrails are authored exclusively by the
+-- global admin via the UI. Seeding mandatory rows here would make them
+-- look "platform-enforced" without an admin ever pushing them, which
+-- is the scenario we want to avoid on fresh deployments. Admins add
+-- guardrails via POST /guardrails; until then the catalog is empty
+-- and the Expert Agent has nothing to bind.
 
 -- =========================================================================
 -- 7. GOVERNANCE (throttles, catalog, dept selections, KBs)

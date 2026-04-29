@@ -34,11 +34,45 @@ from a2tw_common.clients.aws.agentcore_policy import AgentCorePolicyClient
 from a2tw_common.clients.aws.agentcore_identity import AgentCoreIdentityClient
 from a2tw_common.clients.aws.agentcore_memory import AgentCoreMemoryClient
 from a2tw_common.clients.aws.agentcore_registry import AgentCoreRegistryClient
+from app.config import settings
 from app.services.eval_runner import run_eval_gate
-from app.services.agent_packager import AgentPackager
 from app.services.event_emitter import DeploymentEventEmitter
 
 logger = logging.getLogger(__name__)
+
+# Canonical dependency set for generated agent runtimes. Kept here
+# (instead of in the PackageBuilder) so the deployment service owns
+# the cold-start contract end-to-end: if a new dep is needed, we add
+# it here and every future build pulls it.
+_CANONICAL_REQUIREMENTS_TXT = """\
+strands-agents>=1.0,<2.0
+strands-agents-tools>=0.4
+bedrock-agentcore>=0.1,<1.0
+boto3>=1.35
+"""
+
+
+def _vendored_a2tw_runtime_root():
+    """Return the Path to the installed a2tw_runtime package source.
+
+    The deployment service image has a2tw_runtime installed; we bundle
+    its source into the zip so the generated agent can import it at
+    cold start without depending on the package being published.
+
+    Returns None (with a warning) if the package is not importable —
+    the build will still run but cold-start imports will fail at
+    invoke time.
+    """
+    try:
+        import a2tw_runtime  # type: ignore
+        from pathlib import Path
+        root = Path(a2tw_runtime.__file__).parent
+        if root.exists():
+            return root
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("a2tw_runtime source not importable: %s", exc)
+    return None
+
 
 BUILD_STEPS = [
     "validate_and_scan",
@@ -55,11 +89,11 @@ BUILD_STEPS = [
 STEP_ORDER = BUILD_STEPS
 
 # Steps that should abort the pipeline on failure (prerequisites)
-HARD_FAIL_STEPS = {"validate_and_scan"}
+HARD_FAIL_STEPS = {"validate_and_scan", "package", "deploy"}
 # Steps that continue the pipeline on failure (best-effort infra provisioning)
 SOFT_FAIL_STEPS = {
     "configure_identity", "configure_gateway", "configure_policy",
-    "bind_resources", "package", "deploy", "post_deploy",
+    "bind_resources", "post_deploy",
 }
 
 
@@ -92,6 +126,12 @@ class DeploymentOrchestrator:
         # Bound per-deployment in start_build / run_from_step. None while idle.
         self._emitter: DeploymentEventEmitter | None = None
 
+        import boto3 as _boto3
+        from app.services.codebuild_runner import CodeBuildRunner
+        self._cb_runner = CodeBuildRunner(
+            client=_boto3.client("codebuild", region_name=region),
+        )
+
     async def _emit(
         self,
         step: str,
@@ -111,19 +151,13 @@ class DeploymentOrchestrator:
             return
         await self._emitter.emit(step, message, substep=substep, level=level, detail=detail)
 
-    async def create_build_record(
+    async def start_build(
         self,
         user_id: str,
         proposal_id: str,
         workspace_id: str,
     ) -> dict:
-        """Persist the initial ``building`` row + emit the first event.
-
-        Split out from ``start_build`` so the HTTP route can return a
-        deployment_id immediately (client navigates to the live-detail
-        page) while the real work runs in an asyncio background task.
-        The user never waits on a 15-30s synchronous POST.
-        """
+        """Run the full build pipeline. Returns deployment record."""
         deployment_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc)
 
@@ -141,42 +175,17 @@ class DeploymentOrchestrator:
             "error": None,
         }
 
+        # Persist initial record to PostgreSQL
         await self._persist_deployment(record)
+        # Bind emitter *after* the initial INSERT so the events table's FK
+        # check has a parent row to reference.
         self._emitter = DeploymentEventEmitter(self._session, deployment_id)
         await self._emit(
             "validate_and_scan", "Deployment build started",
             substep="begin",
             detail={"proposal_id": proposal_id, "workspace_id": workspace_id},
         )
-        return record
 
-    async def start_build(
-        self,
-        user_id: str,
-        proposal_id: str,
-        workspace_id: str,
-    ) -> dict:
-        """Run the full build pipeline synchronously. Legacy entrypoint.
-
-        New code should call ``create_build_record`` + schedule
-        ``_run_steps`` as a background task instead — see
-        ``deployments.router.build_deployment``. This method is kept
-        so existing tests + emergency paths still work end-to-end.
-        """
-        record = await self.create_build_record(
-            user_id=user_id,
-            proposal_id=proposal_id,
-            workspace_id=workspace_id,
-        )
-        return await self._run_steps(record, start_from=BUILD_STEPS[0])
-
-    async def run_steps_from_start(self, record: dict) -> dict:
-        """Async-task entrypoint for work kicked off from the route.
-
-        Rebinds the emitter to the record's deployment_id (the instance
-        may have been created fresh) and delegates to ``_run_steps``.
-        """
-        self._emitter = DeploymentEventEmitter(self._session, str(record["id"]))
         return await self._run_steps(record, start_from=BUILD_STEPS[0])
 
     async def run_from_step(
@@ -486,145 +495,183 @@ class DeploymentOrchestrator:
         )
 
     async def _step_package(self, record: dict) -> None:
-        """Package agent code bundle from proposal using AgentPackager."""
-        proposal = record.get("_proposal", {})
-        architecture = proposal.get("architecture")
-        if isinstance(architecture, str):
-            import json as _json
-            architecture = _json.loads(architecture)
-        orchestration = proposal.get("orchestration_plan")
-        if isinstance(orchestration, str):
-            orchestration = _json.loads(orchestration)
+        """Produce the AgentCore bundle via CodeBuild (arm64, vendored deps).
 
-        proposal_dict = {
-            "system_type": proposal.get("system_type", "multi_agent"),
-            "architecture": architecture or {},
-            "orchestration_plan": orchestration or {},
-        }
+        Pipeline:
+          1. Fetch the signed package files from s3://bucket/packages/{pkg_id}/.
+          2. Assemble src.zip in memory: flattened files + requirements.txt
+             + vendored a2tw_runtime source.
+          3. Upload src.zip to s3://bucket/packages/{pkg_id}/src.zip.
+          4. StartBuild on the agent-runtime-build project with overrides.
+          5. Poll to completion. On SUCCEEDED, record the artifact key.
 
-        # Get guardrail IDs for the deployment
-        guardrail_ids = record["agentcore_resources"].get("policy_ids", [])
+        This step is HARD-FAIL — there is no legacy fallback. A missing
+        signed package means the Expert Agent pipeline never finished;
+        the right recovery is to re-run it, not to produce a broken
+        bundle silently.
+        """
+        from app.services.codebuild_runner import CodeBuildFailed, CodeBuildTimeout
 
-        # Package using AgentPackager
-        packager = AgentPackager(framework="strands", region=self._region)
-        bundle = packager.package(
-            proposal=proposal_dict,
-            guardrail_ids=guardrail_ids,
-            memory_config={"memory_id": record["agentcore_resources"].get("memory_id")},
-        )
+        pkg_id = record.get("pkg_id")
+        if not pkg_id:
+            raise ValueError("No signed package — deployment has no pkg_id; re-run the Expert Agent pipeline.")
+        if not settings.deployment_artifacts_bucket:
+            raise ValueError("deployment_artifacts_bucket is not configured")
 
-        # Store bundle metadata
-        record["_bundle"] = bundle
-        record["agentcore_resources"]["framework"] = "strands"
-        record["agentcore_resources"]["agent_count"] = len(bundle.config.get("agents", []))
-        record["agentcore_resources"]["topology"] = bundle.config.get("topology", "")
-
-        # Upload code bundle to S3 if bucket configured
-        from app.config import settings
-        s3_key = None
-        if settings.deployment_artifacts_bucket:
-            try:
-                import boto3 as _boto3
-                import asyncio as _asyncio
-                zip_bytes = packager.package_to_zip(
-                    proposal=proposal_dict,
-                    guardrail_ids=guardrail_ids,
-                    memory_config={"memory_id": record["agentcore_resources"].get("memory_id")},
-                )
-                s3_key = f"deployments/{record['id']}/agent-bundle.zip"
-                s3 = _boto3.client("s3", region_name=self._region)
-                loop = _asyncio.get_running_loop()
-                await loop.run_in_executor(None, lambda: s3.put_object(
-                    Bucket=settings.deployment_artifacts_bucket, Key=s3_key, Body=zip_bytes,
-                ))
-                record["agentcore_resources"]["artifact_s3_key"] = s3_key
-                record["agentcore_resources"]["artifact_size_bytes"] = len(zip_bytes)
-                logger.info("Uploaded bundle to s3://%s/%s (%d bytes)", settings.deployment_artifacts_bucket, s3_key, len(zip_bytes))
-            except Exception as e:
-                logger.warning("S3 upload failed (non-fatal): %s", e)
-
-        # Create agent runtime with proper AgentCore params
-        rt_name = self._safe_name("a2tw_rt", record["workspace_id"], record["id"])
-        # Resolve role ARN: proposal's runtime_role_arn (BYO / scoped-template)
-        # wins, then explicit settings override, then the shared default role.
-        runtime_role_override = self._extract_runtime_role_arn(record)
-        role_arn = (
-            runtime_role_override
-            or settings.agentcore_role_arn
-            or "arn:aws:iam::177873418135:role/a2tw-agentcore-runtime-role"
-        )
-        record["agentcore_resources"]["runtime_role_arn"] = role_arn
-        record["agentcore_resources"]["runtime_role_source"] = (
-            "proposal" if runtime_role_override
-            else ("settings" if settings.agentcore_role_arn else "fallback")
-        )
-
-        try:
-            if not s3_key or not settings.deployment_artifacts_bucket:
-                raise ValueError("No S3 artifact — cannot create runtime without code bundle")
-
-            # Session tags scope the default role per-workspace via
-            # aws:PrincipalTag conditions. Even when the user picks a BYO
-            # role, attaching these tags is harmless — their custom role
-            # either ignores them or honors them.
-            create_params: dict[str, Any] = {
-                "agentRuntimeName": rt_name,
-                "roleArn": role_arn,
-                "networkConfiguration": {"networkMode": "PUBLIC"},
-                "agentRuntimeArtifact": {
-                    "codeConfiguration": {
-                        "code": {
-                            "s3": {
-                                "bucket": settings.deployment_artifacts_bucket,
-                                "prefix": s3_key,  # full path to .zip file
-                            }
-                        },
-                        "runtime": "PYTHON_3_12",
-                        "entryPoint": ["entry_point.py"],
-                    }
-                },
-                "tags": {
-                    "workspace_id": str(record["workspace_id"]),
-                    "deployment_id": str(record["id"]),
-                    "a2tw:managed": "true",
-                },
-            }
-
-            # Try via high-level client first; if botocore rejects params
-            # (older SDK missing codeConfiguration), call the API directly
-            try:
-                runtime_resp = await self._runtime.create_runtime(**create_params)
-            except (TypeError, Exception) as param_err:
-                if "ParamValidation" in str(type(param_err).__name__) or "validation" in str(param_err).lower():
-                    logger.info("Falling back to direct API call for create_agent_runtime (SDK may be older)")
-                    import asyncio as _asyncio
-                    import boto3 as _boto3
-                    import json as _json
-                    ctrl = _boto3.client("bedrock-agentcore-control", region_name=self._region)
-                    # Use _make_api_call to bypass param validation
-                    loop = _asyncio.get_running_loop()
-                    runtime_resp = await loop.run_in_executor(
-                        None,
-                        lambda: ctrl._make_api_call("CreateAgentRuntime", create_params),
-                    )
-                else:
-                    raise
-
-            rt_id = (
-                runtime_resp.get("agentRuntimeId")
-                or runtime_resp.get("agentRuntimeArn", "").split("/")[-1]
-                or rt_name
+        files = await self._fetch_signed_package_files(pkg_id)
+        if not files:
+            raise ValueError(
+                f"No signed package — s3://{settings.deployment_artifacts_bucket}/packages/{pkg_id}/ is empty. "
+                "Re-run the Expert Agent pipeline to produce a signed package."
             )
-            rt_arn = runtime_resp.get("agentRuntimeArn", "")
-            record["agentcore_resources"]["runtime_arn"] = rt_arn
-            logger.info("Created AgentCore runtime: id=%s arn=%s", rt_id, rt_arn)
-        except Exception as e:
-            logger.warning("create_agent_runtime failed: %s — using deployment ID as reference", e)
-            rt_id = f"rt-{record['id'][:16]}"
 
-        record["agentcore_resources"]["runtime_id"] = rt_id
-        await self._save_resource_mapping("runtime", "workspace", record["workspace_id"], rt_id)
-        logger.info("Packaged %d agents with %s topology", len(bundle.config.get("agents", [])), bundle.config.get("topology"))
+        src_zip_bytes = self._assemble_src_zip(files)
+        src_key = f"packages/{pkg_id}/src.zip"
+        await self._put_s3_object(
+            bucket=settings.deployment_artifacts_bucket,
+            key=src_key,
+            body=src_zip_bytes,
+        )
+
+        artifact_name = f"{settings.agent_runtime_bundles_prefix}/{record['id']}.zip"
+        try:
+            outcome = await self._cb_runner.run_to_completion(
+                project_name=settings.agent_runtime_codebuild_project,
+                source_bucket=settings.deployment_artifacts_bucket,
+                source_key=src_key,
+                env_overrides=[
+                    {"name": "DEPLOYMENT_ID", "value": record["id"]},
+                    {"name": "PKG_ID", "value": pkg_id},
+                    {"name": "TEMPLATE_PACK", "value": record["agentcore_resources"].get("template_pack", "strands/v1")},
+                    {"name": "ENTRY_AGENT", "value": record["agentcore_resources"].get("entry_agent", "")},
+                    {"name": "TOPOLOGY", "value": record["agentcore_resources"].get("topology", "")},
+                ],
+                artifacts_override_name=artifact_name,
+                max_wait_s=600,
+            )
+        except CodeBuildFailed as e:
+            raise RuntimeError(
+                f"CodeBuild {e.build_id} terminated {e.status}. Logs: {e.logs_url or 'n/a'}"
+            ) from e
+        except CodeBuildTimeout as e:
+            raise RuntimeError(
+                f"CodeBuild {e.build_id} did not complete within {e.waited_s}s — inspect the build in console."
+            ) from e
+
+        record["agentcore_resources"]["artifact_s3_key"] = artifact_name
+        record["agentcore_resources"]["codebuild_build_id"] = outcome.build_id
+        record["agentcore_resources"]["codebuild_logs_url"] = outcome.logs_url
+        logger.info(
+            "Built runtime bundle for %s via CodeBuild %s -> %s",
+            record["id"], outcome.build_id, artifact_name,
+        )
+
+    # ── package-step helpers ────────────────────────────────────────────
+
+    def _assemble_src_zip(self, signed_files: dict[str, bytes]) -> bytes:
+        """Build the CodeBuild-source zip.
+
+        Layout at zip root:
+          - entry_point.py            (flattened from src/entry_point.py)
+          - src/...                   (preserved for the template to import from)
+          - configs/, skills/, ...    (preserved)
+          - requirements.txt          (canonical A2TW runtime deps)
+          - buildspec.yml             (copied from services/deployment/buildspecs/agent-runtime.yml)
+          - a2tw_runtime/*.py         (vendored so the generated agent can import it)
+
+        We flatten src/entry_point.py to the root because the AgentCore
+        codeConfiguration.entryPoint is ["entry_point.py"] — the runtime
+        expects that file at the zip root.
+
+        buildspec.yml is injected here (rather than the CDK stack
+        inlining it) so the buildspec stays a first-class versioned
+        file in the repo at services/deployment/buildspecs/agent-runtime.yml.
+        The CDK stack declares BuildSpec.fromSourceFilename("buildspec.yml"),
+        which reads this injected file at CodeBuild time.
+        """
+        import io
+        import zipfile
+        from pathlib import Path
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for path, body in signed_files.items():
+                # AgentCore's codeConfiguration.entryPoint is
+                # ["entry_point.py"] — flatten src/entry_point.py to the
+                # zip root so the runtime can locate it. Preserve every
+                # other file at its original path (configs/, skills/,
+                # src/ siblings) so the generated entry_point.py can
+                # still do ``from src.agents.foo import ...``.
+                if path.endswith("src/entry_point.py"):
+                    zf.writestr("entry_point.py", body)
+                else:
+                    zf.writestr(path, body)
+
+            zf.writestr("requirements.txt", _CANONICAL_REQUIREMENTS_TXT)
+
+            # CodeBuild reads buildspec.yml from the zip root. The
+            # canonical file lives in the repo at
+            # services/deployment/buildspecs/agent-runtime.yml — read it
+            # and inject under the name CodeBuild expects.
+            # The deployment service's working-dir layout is
+            # /app/services/deployment/app/services/build_orchestrator.py,
+            # so buildspecs/ is two dirs up.
+            buildspec_path = Path(__file__).resolve().parent.parent.parent / "buildspecs" / "agent-runtime.yml"
+            if buildspec_path.exists():
+                zf.writestr("buildspec.yml", buildspec_path.read_bytes())
+            else:
+                raise FileNotFoundError(
+                    f"buildspec at {buildspec_path} not found — CodeBuild will fail. "
+                    "Confirm services/deployment/buildspecs/agent-runtime.yml is present in the image."
+                )
+
+            rt_root = _vendored_a2tw_runtime_root()
+            if rt_root is not None:
+                for py_path in rt_root.rglob("*.py"):
+                    rel = py_path.relative_to(rt_root.parent)
+                    zf.writestr(str(rel), py_path.read_bytes())
+
+        return buf.getvalue()
+
+    async def _fetch_signed_package_files(self, pkg_id: str) -> dict[str, bytes]:
+        """Fetch all files under s3://bucket/packages/{pkg_id}/ as {relpath: bytes}.
+
+        Filters out the *build artifacts* (src.zip, manifest.json) — we
+        want only the Expert-Agent-produced source.
+        """
+        import asyncio as _asyncio
+        import boto3 as _boto3
+
+        bucket = settings.deployment_artifacts_bucket
+        prefix = f"packages/{pkg_id}/"
+        s3 = _boto3.client("s3", region_name=self._region)
+        loop = _asyncio.get_running_loop()
+
+        def _list_and_read() -> dict[str, bytes]:
+            out: dict[str, bytes] = {}
+            paginator = s3.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+                for obj in page.get("Contents", []) or []:
+                    key = obj["Key"]
+                    rel = key[len(prefix):]
+                    if not rel or rel.endswith("/"):
+                        continue
+                    if rel in ("src.zip", "manifest.json"):
+                        continue
+                    body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+                    out[rel] = body
+            return out
+
+        return await loop.run_in_executor(None, _list_and_read)
+
+    async def _put_s3_object(self, *, bucket: str, key: str, body: bytes) -> None:
+        import asyncio as _asyncio
+        import boto3 as _boto3
+        s3 = _boto3.client("s3", region_name=self._region)
+        loop = _asyncio.get_running_loop()
+        await loop.run_in_executor(
+            None, lambda: s3.put_object(Bucket=bucket, Key=key, Body=body),
+        )
 
     async def _step_deploy(self, record: dict) -> None:
         """Deploy the packaged runtime — create endpoint and verify it's active."""
@@ -670,6 +717,10 @@ class DeploymentOrchestrator:
                     ep_arn = ep_resp.get("agentRuntimeEndpointArn", "")
                     record["agentcore_resources"]["endpoint_id"] = ep_id
                     record["agentcore_resources"]["endpoint_arn"] = ep_arn
+                    # boto3 DeleteAgentRuntimeEndpoint requires (agentRuntimeId, endpointName),
+                    # NOT the endpoint id. Persist the name so the DELETE endpoint
+                    # doesn't have to parse it back out of the ARN.
+                    record["agentcore_resources"]["endpoint_name"] = ep_name
                     logger.info("Created runtime endpoint: id=%s arn=%s", ep_id, ep_arn)
                 except Exception as e:
                     logger.warning("create_agent_runtime_endpoint failed: %s", e)

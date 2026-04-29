@@ -8,6 +8,7 @@ import { StorageStack } from '../lib/storage-stack';
 import { EcrStack } from '../lib/ecr-stack';
 import { DatabaseStack } from '../lib/database-stack';
 import { CodeBuildStack } from '../lib/codebuild-stack';
+import { AgentRuntimeBuildStack } from '../lib/agent-runtime-build-stack';
 import { EcsStack } from '../lib/ecs-stack';
 import { FrontendStack } from '../lib/frontend-stack';
 import { MonitoringStack } from '../lib/monitoring-stack';
@@ -54,6 +55,13 @@ const codebuild = new CodeBuildStack(app, `${prefix}-CodeBuild`, {
   tags,
   sourceBucket: storage.sourceBucket,
   ecrRepos: ecr.repos,
+});
+
+new AgentRuntimeBuildStack(app, `${prefix}-AgentRuntimeBuild`, {
+  env,
+  cfg,
+  tags,
+  artifactsBucket: storage.artifactsBucket,
 });
 
 const ecs = new EcsStack(app, `${prefix}-ECS`, {

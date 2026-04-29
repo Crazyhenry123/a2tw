@@ -25,4 +25,5 @@ export * from './hooks/useCatalogSearchStream';
 export * from './hooks/useHarness';
 export * from './hooks/useProposalEditor';
 export * from './hooks/usePackage';
+export * from './hooks/usePackageEscalations';
 export * from './hooks/useDeptWorkstation';

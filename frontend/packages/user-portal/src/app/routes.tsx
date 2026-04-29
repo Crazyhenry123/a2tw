@@ -44,6 +44,7 @@ const AdminUsersPage = lazy(() => import('../features/admin/UsersPage'));
 const AdminRolesPage = lazy(() => import('../features/admin/RolesPage'));
 const AdminQuotasPage = lazy(() => import('../features/admin/QuotasPage'));
 const AdminApprovalInboxPage = lazy(() => import('../features/admin/ApprovalInboxPage'));
+const AdminPackageEscalationsPage = lazy(() => import('../features/admin/PackageEscalationsInboxPage'));
 const AdminUsagePage = lazy(() => import('../features/admin/UsagePage'));
 const AdminCostPage = lazy(() => import('../features/admin/AdminCostPage'));
 const AdminSecurityPage = lazy(() => import('../features/admin/AdminSecurityPage'));
@@ -130,6 +131,7 @@ export function AppRoutes() {
           <Route path="/dept/workstation" element={<DeptWorkstationPage />} />
           <Route path="/dept/cedar-policies" element={<CedarPoliciesPage />} />
           <Route path="/dept/policy-gate" element={<PolicyDashboardPage />} />
+          <Route path="/dept/escalations" element={<AdminPackageEscalationsPage />} />
         </Route>
 
         {/* ── Global Admin (level 0) — dedicated layout ── */}
@@ -144,6 +146,7 @@ export function AppRoutes() {
           <Route path="/admin/skills" element={<Navigate to="/admin/approvals" replace />} />
           <Route path="/admin/tools" element={<Navigate to="/admin/approvals" replace />} />
           <Route path="/admin/dept-tool-approvals" element={<Navigate to="/admin/approvals" replace />} />
+          <Route path="/admin/escalations" element={<AdminPackageEscalationsPage />} />
           <Route path="/admin/usage" element={<AdminUsagePage />} />
           <Route path="/admin/cost" element={<AdminCostPage />} />
           <Route path="/admin/security" element={<AdminSecurityPage />} />

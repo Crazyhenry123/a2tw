@@ -129,6 +129,8 @@ export const SERVICES: ServiceSpec[] = [
       '/api/v1/security*',
       '/api/v1/cost*',
       '/api/v1/compliance*',
+      '/api/v1/permission-requests*',
+      '/api/v1/package-escalations*',
     ],
     healthCheckPath: '/health',
   },

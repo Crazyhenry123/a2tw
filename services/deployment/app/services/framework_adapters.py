@@ -344,18 +344,33 @@ class StrandsAdapter(AgentFrameworkAdapter):
 
     @classmethod
     def _safe_name(cls, name: str) -> str:
-        """Return *name* if it's a valid Python identifier, else raise.
+        """Return a Python-identifier-safe version of *name*.
 
-        Blocks template injection through agent/module names (e.g. a name
-        containing quotes, backslashes, or dots could break out of f-string
-        template contexts in the generated source).
+        Agent names come from the Expert Agent and often look like
+        "Chief Intelligence Officer" or "Business Analyst" — spaces,
+        hyphens, emoji all show up. They're used as module filenames,
+        import names, and BUILDERS dict keys, so we must coerce to a
+        valid identifier rather than reject. Non-identifier characters
+        get replaced with underscores and a leading digit (or empty)
+        gets prefixed. Still blocks quotes, backslashes, dots, and any
+        other template-injection characters by stripping them to ``_``.
         """
-        if not name or not cls._IDENT_RE.match(name):
+        if not name:
+            raise ValueError("Agent name is empty")
+        if cls._IDENT_RE.match(name):
+            return name
+        coerced = re.sub(r"[^0-9A-Za-z_]", "_", name)
+        if not coerced or not coerced[0].isalpha() and coerced[0] != "_":
+            coerced = f"agent_{coerced}"
+        # Collapse runs of underscores for readability.
+        coerced = re.sub(r"_+", "_", coerced).strip("_") or "agent"
+        if not cls._IDENT_RE.match(coerced):
+            # Safety net — should never happen given the regex above,
+            # but makes the contract explicit.
             raise ValueError(
-                f"Agent name {name!r} is not a valid Python identifier "
-                "(must start with letter/underscore, contain only letters/digits/underscores)"
+                f"Could not coerce agent name {name!r} to an identifier"
             )
-        return name
+        return coerced
 
     @staticmethod
     def _escape(s: str) -> str:

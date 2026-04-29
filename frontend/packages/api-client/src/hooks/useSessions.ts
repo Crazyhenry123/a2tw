@@ -66,6 +66,33 @@ export function useProposal(id: string) {
   });
 }
 
+// Summary shape — lighter than Proposal; the full payload loads on
+// click via useProposal(id). Fields match the backend list endpoint.
+export interface ProposalSummary {
+  id: string;
+  workspace_id: string;
+  session_id: string;
+  version: number;
+  system_type: string | null;
+  status: string;
+  summary: string | null;
+  created_at: string | null;
+  confirmed_at: string | null;
+}
+
+export function useWorkspaceProposals(workspaceId: string | undefined) {
+  return useQuery({
+    queryKey: ['proposals', 'list', workspaceId],
+    queryFn: () =>
+      apiClient
+        .get<ProposalSummary[]>('/api/v1/proposals', {
+          params: { workspace_id: workspaceId },
+        })
+        .then((r) => r.data),
+    enabled: !!workspaceId,
+  });
+}
+
 export function useConfirmProposal() {
   const qc = useQueryClient();
   return useMutation({

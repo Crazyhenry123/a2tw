@@ -13,6 +13,14 @@ class SkillCreate(BaseModel):
     definition: dict = Field(default_factory=dict)
     input_schema: dict = Field(default_factory=dict)
     output_schema: dict = Field(default_factory=dict)
+    # Phase 6: when present, body is parsed as SKILL.md frontmatter;
+    # router enforces validity and populates definition.skill_md,
+    # definition.frontmatter_name, definition.frontmatter_description
+    # so the package builder can emit the exact authored bytes.
+    skill_md: str | None = Field(
+        default=None,
+        max_length=64_000,  # ~64KB cap keeps /skills POST within ALB idle
+    )
 
 
 class SkillUpdate(BaseModel):
@@ -22,6 +30,19 @@ class SkillUpdate(BaseModel):
     definition: dict | None = None
     input_schema: dict | None = None
     output_schema: dict | None = None
+    skill_md: str | None = Field(default=None, max_length=64_000)
+
+
+class FrontmatterValidateRequest(BaseModel):
+    skill_md: str = Field(..., min_length=1, max_length=64_000)
+
+
+class FrontmatterValidateResponse(BaseModel):
+    ok: bool
+    name: str | None = None
+    description: str | None = None
+    body_preview: str | None = None  # first 500 chars after frontmatter
+    error: str | None = None
 
 
 class SkillResponse(BaseModel):

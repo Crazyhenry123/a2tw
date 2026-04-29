@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import axios from 'axios';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Alert,
@@ -239,8 +240,20 @@ export function ProposalEditorPage() {
       try {
         await updateMutation.mutateAsync({ proposalId, body: draft });
         hasUnsavedChanges.current = false;
-      } catch {
-        message.error('Save failed — fix and retry confirm.');
+      } catch (e: unknown) {
+        // Surface the real HTTP detail instead of a generic toast —
+        // previously a 405 on PUT (pre-endpoint-existed) showed as a
+        // terse "Save failed" with no way for the user to act on it.
+        const detail = (() => {
+          if (axios.isAxiosError(e)) {
+            const data = e.response?.data as { detail?: unknown } | undefined;
+            if (typeof data?.detail === 'string') return data.detail;
+            if (e.response?.status) return `HTTP ${e.response.status}: ${e.message}`;
+            return e.message;
+          }
+          return 'Save failed for an unknown reason.';
+        })();
+        message.error(`Cannot confirm — save failed: ${detail}`);
         return;
       }
     }

@@ -89,6 +89,33 @@ class SkillService:
             return None
         return _skill_row_to_dict(row)
 
+    async def get_current_definition(self, skill_id: str) -> dict | None:
+        """Return the current version's ``definition`` JSONB, parsed.
+
+        Used by the approval gate (Phase 6) to re-validate SKILL.md
+        frontmatter before the skill goes ``approved``. Returns None
+        when the skill has no current version.
+        """
+        result = await self.session.execute(
+            text(
+                "SELECT sv.definition"
+                " FROM skills.skills s"
+                " JOIN skills.skill_versions sv ON sv.id = s.current_version_id"
+                " WHERE s.id = :sid"
+            ),
+            {"sid": skill_id},
+        )
+        row = result.mappings().first()
+        if not row:
+            return None
+        defn = row["definition"]
+        if isinstance(defn, str):
+            try:
+                defn = json.loads(defn)
+            except (json.JSONDecodeError, TypeError):
+                return None
+        return defn if isinstance(defn, dict) else None
+
     async def list_skills(
         self,
         user_id: str,

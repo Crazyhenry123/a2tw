@@ -80,6 +80,10 @@ async def list_deployments(
             runtime_id=d.runtime_id,
             endpoint_id=d.agentcore_resources.get("endpoint_id"),
             has_runtime=bool(d.runtime_id),
+            workspace_name=d.workspace_name,
+            proposal_id=d.proposal_id,
+            system_type=d.system_type,
+            started_at=d.started_at,
         )
         for d in rows
     ]

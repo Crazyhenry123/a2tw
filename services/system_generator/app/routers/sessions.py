@@ -112,7 +112,7 @@ async def send_message(
     user: dict = Depends(get_current_user),
     redis=Depends(get_redis),
 ):
-    result = await engine.send_message(session, session_id, body.content, redis_client=redis)
+    result = await engine.send_message(session, session_id, body.content, redis_client=redis, user=user)
     if not result:
         raise HTTPException(status_code=404, detail="Session not found")
     return result
@@ -129,7 +129,7 @@ async def stream_message(
     """SSE streaming endpoint for Expert Agent responses."""
 
     async def event_generator():
-        async for chunk in engine.stream_message(session, session_id, body.content, redis_client=redis):
+        async for chunk in engine.stream_message(session, session_id, body.content, redis_client=redis, user=user):
             event_type = chunk.get("event", "chunk")
             data = chunk.get("data", "")
             # Text chunks: encode as JSON string. Meta events (done/proposal): already JSON strings, pass through.

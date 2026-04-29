@@ -88,6 +88,22 @@ def build_repair_toolset(ctx: pw.ToolContext) -> list[Callable]:
     async def repair_get_validator_findings() -> str:
         return _as_json(await pw.get_validator_findings(ctx))
 
+    @tool(
+        name="repair_get_verification_findings",
+        description=(
+            "Return failing sandbox probes from the latest Code "
+            "Interpreter verification run. Each probe is "
+            "{name, exit_code, stderr, stdout}. Use this to diagnose "
+            "runtime errors (IndentationError, ModuleNotFoundError, "
+            "import-time exceptions) that pass static validation but "
+            "fail when the package actually executes. After any edit, "
+            "call `repair_rebuild_package` to regenerate the package "
+            "— verification re-runs on the new content."
+        ),
+    )
+    async def repair_get_verification_findings() -> str:
+        return _as_json(await pw.get_verification_findings(ctx))
+
     # ── repair ───────────────────────────────────────────────────
 
     @tool(
@@ -144,11 +160,63 @@ def build_repair_toolset(ctx: pw.ToolContext) -> list[Callable]:
             "Returns the new package id on success or 422-style "
             "findings on failure. After any proposal patch you MUST "
             "call this + re-check findings before attempting another "
-            "patch (no back-to-back patches without verification)."
+            "patch (no back-to-back patches without verification). "
+            "If your run has verifier findings, follow this with "
+            "`repair_verify_package` before reading "
+            "`repair_get_verification_findings` — a rebuild changes "
+            "the content_hash and invalidates the prior sandbox row."
         ),
     )
     async def repair_rebuild_package() -> str:
         return _as_json(await pw.rebuild_package(ctx))
+
+    @tool(
+        name="repair_verify_package",
+        description=(
+            "Run the sandbox verifier on the current package and "
+            "return {ok, passed, failing_probes}. Call this AFTER "
+            "`repair_rebuild_package` whenever the original findings "
+            "included verifier (runtime) failures — the verifier row "
+            "is keyed to content_hash, so a rebuild invalidates any "
+            "prior verification. `repair_get_verification_findings` "
+            "alone will return stale (pre-rebuild) probes until this "
+            "is called."
+        ),
+    )
+    async def repair_verify_package() -> str:
+        return _as_json(await pw.verify_package(ctx))
+
+    @tool(
+        name="repair_escalate_to_admin",
+        description=(
+            "Hand off to a human (dept admin) when a finding cannot "
+            "be resolved by any repair action. Use this ONLY for "
+            "the unfixable reasons — `not_approved`, `not_live_in_dept`, "
+            "`incomplete_definition`, `dept_unknown`. Don't escalate "
+            "validator findings or verifier probe failures (both are "
+            "your job to fix). Provide a one-line `summary`, the full "
+            "`residual_findings` list (copy from the findings tool "
+            "output), and a concrete `suggested_action` the admin "
+            "can act on (e.g., 'approve skill pdf for dept Engineering'). "
+            "Returns {ok, escalation_id, already_open}. Idempotent on "
+            "(pkg, reason) — safe to call again after a retry."
+        ),
+    )
+    async def repair_escalate_to_admin(
+        reason: str,
+        summary: str,
+        residual_findings: str,
+        suggested_action: str,
+    ) -> str:
+        try:
+            parsed_findings = json.loads(residual_findings)
+            if not isinstance(parsed_findings, list):
+                parsed_findings = []
+        except (json.JSONDecodeError, TypeError):
+            parsed_findings = []
+        return _as_json(await pw.escalate_to_admin(
+            ctx, reason, summary, parsed_findings, suggested_action,
+        ))
 
     # Note: escalation tools + CI tools are excluded from the toolset
     # here because they're still stubs (NotImplementedError). They'll
@@ -159,8 +227,11 @@ def build_repair_toolset(ctx: pw.ToolContext) -> list[Callable]:
         repair_read_file,
         repair_get_resolver_findings,
         repair_get_validator_findings,
+        repair_get_verification_findings,
         repair_get_proposal,
         repair_patch_proposal,
         repair_swap_skill,
         repair_rebuild_package,
+        repair_verify_package,
+        repair_escalate_to_admin,
     ]

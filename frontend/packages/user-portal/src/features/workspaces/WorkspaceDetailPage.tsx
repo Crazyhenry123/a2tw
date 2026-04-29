@@ -9,14 +9,16 @@ import {
   PlusOutlined, DeleteOutlined, RobotOutlined, SafetyCertificateOutlined,
   UserOutlined, SendOutlined, LoadingOutlined, SettingOutlined, ApartmentOutlined,
   ThunderboltOutlined, CheckCircleOutlined, CloseCircleOutlined, BookOutlined, StarOutlined, StarFilled, RollbackOutlined, EditOutlined,
+  MessageOutlined,
 } from '@ant-design/icons';
+import WorkspaceChatPage from './WorkspaceChatPage';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   useWorkspace, useWorkspaceReadiness, useAssignMob, useRemoveMob, useMobs,
   useAssignKnowledgeBase, useRemoveKnowledgeBase, useUpdateWorkspace,
   useBedrockModels, useExpertAgentConfig, useSaveExpertAgentConfig,
-  useCreateSession, useSession, useWorkspaceSessions, useSendMessage, useProposal, useConfirmProposal,
+  useCreateSession, useSession, useWorkspaceSessions, useSendMessage, useProposal, useConfirmProposal, useWorkspaceProposals,
   getBaseUrl, getAuthUserId, useMemories, useDeleteMemory, useClearMemories,
   apiClient,
   useDataSources, useBindDataSourceToWorkspace, useUnbindDataSourceFromWorkspace,
@@ -124,6 +126,11 @@ function WorkspaceDetailPage() {
   // → deployed). The proposal row alone stays at "confirmed" forever,
   // which silently hides downstream build failures from the user.
   const { data: packages } = usePackageList(workspaceId);
+  // Every proposal this workspace has ever had — newest-first. The
+  // Expert Agent can spin up a new session + proposal at any time
+  // (even after a deploy), so the UI must surface the full history
+  // instead of pretending "one workspace = one proposal".
+  const { data: allProposals } = useWorkspaceProposals(workspaceId);
   const [sessionId, setSessionId] = useState('');
   const [inputValue, setInputValue] = useState('');
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -393,12 +400,31 @@ function WorkspaceDetailPage() {
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               flexShrink: 0,
             }}>
-              <Text>🚀 Deployed.</Text>
-              {pkg.deployment_id && (
-                <Button type="link" size="small" onClick={() => navigate(`/deployments/${pkg.deployment_id}`)}>
-                  View deployment →
+              <Text>
+                🚀 This proposal is deployed. The workspace stays open —
+                you can chat with the Expert Agent to draft a new proposal
+                anytime.
+              </Text>
+              <Space>
+                {pkg.deployment_id && (
+                  <Button type="link" size="small" onClick={() => navigate(`/deployments/${pkg.deployment_id}`)}>
+                    View deployment →
+                  </Button>
+                )}
+                <Button
+                  type="primary"
+                  size="small"
+                  onClick={() => {
+                    setSessionId('');
+                    setChatMessages([]);
+                    setStreamingText('');
+                    setStreamedProposalId('');
+                    setActiveTab('chat');
+                  }}
+                >
+                  Start new proposal
                 </Button>
-              )}
+              </Space>
             </div>
           );
         }
@@ -694,14 +720,111 @@ function WorkspaceDetailPage() {
         },
         {
           key: 'proposal',
-          label: <span><ApartmentOutlined style={{ marginRight: 4 }} />Proposal{proposalId ? <Tag color="blue" style={{ fontSize: 11, marginLeft: 6 }}>Ready</Tag> : null}</span>,
+          label: <span><ApartmentOutlined style={{ marginRight: 4 }} />Proposals{(allProposals?.length ?? 0) > 0 ? <Tag color="blue" style={{ fontSize: 11, marginLeft: 6 }}>{allProposals?.length}</Tag> : null}</span>,
           children: (
             <div style={{ overflowY: 'auto', height: 'calc(100vh - 160px)', paddingRight: 8 }}>
+              {/* History strip — every proposal this workspace has
+                  owned, newest first. Current chat-linked proposal is
+                  highlighted; everything else is click-to-review. User
+                  can always Start a new proposal from the Expert
+                  Agent tab to add another entry here. */}
+              {(allProposals?.length ?? 0) > 0 && (
+                <Card
+                  size="small"
+                  title={
+                    <Space>
+                      <Text strong>All proposals ({allProposals?.length})</Text>
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        To add a new one, chat with the Expert Agent on the left.
+                      </Text>
+                    </Space>
+                  }
+                  style={{ marginBottom: 16 }}
+                >
+                  <List
+                    size="small"
+                    dataSource={allProposals ?? []}
+                    renderItem={(p) => {
+                      const pkg = (packages ?? [])
+                        .filter((pk) => pk.proposal_id === p.id)
+                        .sort((a, b) => {
+                          const at = a.built_at ? new Date(a.built_at).getTime() : 0;
+                          const bt = b.built_at ? new Date(b.built_at).getTime() : 0;
+                          return bt - at;
+                        })[0];
+                      const tag = (() => {
+                        if (p.status !== 'confirmed') return <Tag>{p.status}</Tag>;
+                        if (!pkg) return <Tag color="blue">confirmed · packaging…</Tag>;
+                        switch (pkg.status) {
+                          case 'build_failed': return <Tag color="orange">build failed</Tag>;
+                          case 'built': return <Tag color="blue">ready to sign</Tag>;
+                          case 'signed': return <Tag color="geekblue">ready to deploy</Tag>;
+                          case 'deployed': return <Tag color="green">deployed</Tag>;
+                          default: return <Tag>{pkg.status}</Tag>;
+                        }
+                      })();
+                      const isCurrent = p.id === proposalId;
+                      const cta = pkg?.status === 'deployed' && pkg.deployment_id
+                        ? { label: 'View deployment', href: `/deployments/${pkg.deployment_id}` }
+                        : pkg
+                          ? { label: 'Review package →', href: `/workspaces/${workspaceId}/proposals/${p.id}/package` }
+                          : { label: 'Edit proposal →', href: `/workspaces/${workspaceId}/proposals/${p.id}/edit` };
+                      return (
+                        <List.Item
+                          style={{
+                            background: isCurrent ? 'var(--ant-color-primary-bg, #e6f4ff)' : undefined,
+                            borderRadius: 6,
+                            padding: '8px 12px',
+                          }}
+                          actions={[
+                            <Button
+                              key="cta"
+                              type="link"
+                              size="small"
+                              onClick={() => navigate(cta.href)}
+                            >
+                              {cta.label}
+                            </Button>,
+                          ]}
+                        >
+                          <List.Item.Meta
+                            title={
+                              <Space size={8}>
+                                {tag}
+                                <Text strong style={{ fontSize: 13 }}>
+                                  v{p.version} · {p.system_type || 'multi-agent'}
+                                </Text>
+                                {isCurrent && (
+                                  <Tag color="purple" style={{ fontSize: 11 }}>current chat</Tag>
+                                )}
+                              </Space>
+                            }
+                            description={
+                              <Text type="secondary" style={{ fontSize: 11 }}>
+                                {p.created_at ? new Date(p.created_at).toLocaleString() : ''}
+                                {p.summary ? ` · ${p.summary.slice(0, 120)}` : ''}
+                              </Text>
+                            }
+                          />
+                        </List.Item>
+                      );
+                    }}
+                  />
+                </Card>
+              )}
+
               {!proposalId ? (
-                <div style={{ textAlign: 'center', padding: 60 }}>
+                <div style={{ textAlign: 'center', padding: (allProposals?.length ?? 0) > 0 ? 20 : 60 }}>
                   <ApartmentOutlined style={{ fontSize: 48, color: '#d1d5db', marginBottom: 16 }} />
-                  <Title level={5} style={{ color: '#6b7280' }}>No Proposal Yet</Title>
-                  <Text type="secondary">Chat with the Expert Agent to generate a system architecture proposal.</Text>
+                  <Title level={5} style={{ color: '#6b7280' }}>
+                    {(allProposals?.length ?? 0) > 0
+                      ? 'No active proposal in this chat'
+                      : 'No Proposal Yet'}
+                  </Title>
+                  <Text type="secondary">
+                    Chat with the Expert Agent to generate a system architecture proposal.
+                    {(allProposals?.length ?? 0) > 0 && ' Previous proposals are above.'}
+                  </Text>
                 </div>
               ) : !proposal ? <Spin size="large" style={{ display: 'block', margin: '64px auto' }} /> : (
                 <div>
@@ -911,6 +1034,20 @@ function WorkspaceDetailPage() {
                   )}
                 </div>
               )}
+            </div>
+          ),
+        },
+        {
+          // Chat with a *deployed* runtime in this workspace. Distinct
+          // from the "Expert Agent" tab above (which chats with the
+          // pre-deploy proposal generator). Surfaces the deployment
+          // selector + delete here so the user can jump straight from
+          // a just-finished deploy to invoking it.
+          key: 'chat-deployed',
+          label: <span><MessageOutlined style={{ marginRight: 4 }} />Chat with Deployment</span>,
+          children: (
+            <div style={{ overflowY: 'auto', height: 'calc(100vh - 160px)', paddingRight: 8 }}>
+              <WorkspaceChatPage />
             </div>
           ),
         },

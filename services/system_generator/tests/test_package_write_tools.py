@@ -223,15 +223,14 @@ async def test_get_validator_findings_happy(mock_deployment):
 @pytest.mark.asyncio
 async def test_remaining_stubs_raise_with_phase_hint():
     """Tools not yet implemented must raise NotImplementedError with
-    a hint naming the phase that lands them. Escalate + CI tools are
-    still stubs; the 4 proposal tools landed in 5.1b."""
+    a hint naming the phase that lands them. CI tools + escalate_to_user
+    are still stubs; escalate_to_admin landed in 5.1c."""
     ctx = _ctx()
     stubs = [
         (pw.ci_session_create, (ctx,), "5.3"),
         (pw.ci_run_package, (ctx, "sess-1", {}), "5.3"),
         (pw.ci_assert_output, (ctx, "sess-1", "x"), "5.3"),
         (pw.ci_session_close, (ctx, "sess-1"), "5.3"),
-        (pw.escalate_to_admin, (ctx, "r", [], "s"), "5.1b"),
         (pw.escalate_to_user, (ctx, "q", ["a", "b"]), "5.1b"),
     ]
     for fn, args, expected_phase in stubs:
@@ -711,3 +710,99 @@ async def test_rebuild_package_surfaces_422_findings(mock_deployment):
     assert out["status"] == 422
     assert len(out["authorization_errors"]) == 1
     assert out["authorization_errors"][0]["skill_ref"] == "docx"
+
+
+# ── escalate_to_admin ───────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_escalate_to_admin_happy(mock_deployment):
+    """The escalate tool POSTs to audit-governance with a pinned body
+    shape. Captures the request so we lock in the contract."""
+    captured: dict = {}
+
+    def handler(request):
+        captured["url"] = str(request.url)
+        captured["body"] = request.content.decode() if request.content else ""
+        return httpx.Response(201, json={
+            "id": "esc-1",
+            "status": "open",
+            "already_open": False,
+            "created_at": "2026-04-27T12:00:00+00:00",
+        })
+
+    mock_deployment(handler)
+    out = await pw.escalate_to_admin(
+        pw.ToolContext.of(
+            package_id="pkg-abc",
+            user_id="user-1",
+            workspace_id="ws-1",
+            proposal_id="prop-1",
+            auth_headers={"X-Dev-User-Id": "user-1"},
+        ),
+        reason="not_approved",
+        summary="pdf skill not approved yet",
+        residual_findings=[{"skill_ref": "pdf", "reason": "not_approved"}],
+        suggested_action="Ask skill owner to submit pdf for approval.",
+    )
+    assert out["ok"] is True
+    assert out["escalation_id"] == "esc-1"
+    assert out["already_open"] is False
+    # Must hit the governance route, not the deployment route.
+    assert "/package-escalations" in captured["url"]
+    # Body carries the context + payload the route's Pydantic model expects.
+    assert "not_approved" in captured["body"]
+    assert "pdf skill not approved" in captured["body"]
+    assert '"opened_by_agent":true' in captured["body"]
+
+
+@pytest.mark.asyncio
+async def test_escalate_to_admin_idempotent(mock_deployment):
+    """Re-entry after a retry should report already_open=True without
+    confusing the harness."""
+    def handler(request):
+        return httpx.Response(201, json={
+            "id": "esc-7",
+            "status": "open",
+            "already_open": True,
+        })
+    mock_deployment(handler)
+    out = await pw.escalate_to_admin(
+        pw.ToolContext.of(
+            package_id="pkg-abc",
+            user_id="user-1",
+            workspace_id="ws-1",
+            proposal_id="prop-1",
+            auth_headers={"X-Dev-User-Id": "user-1"},
+        ),
+        reason="not_live_in_dept",
+        summary="docx not selected for dept",
+        residual_findings=[],
+        suggested_action="Enable docx for dept Engineering.",
+    )
+    assert out["ok"] is True
+    assert out["already_open"] is True
+
+
+@pytest.mark.asyncio
+async def test_escalate_to_admin_http_error(mock_deployment):
+    """Network failures surface as {ok: False} so the harness records
+    an escalation_failed transcript entry without crashing."""
+    def handler(request):
+        return httpx.Response(500, json={"detail": "service unavailable"})
+    mock_deployment(handler)
+    out = await pw.escalate_to_admin(
+        pw.ToolContext.of(
+            package_id="pkg-abc",
+            user_id="user-1",
+            workspace_id="ws-1",
+            proposal_id="prop-1",
+            auth_headers={"X-Dev-User-Id": "user-1"},
+        ),
+        reason="other",
+        summary="unexpected state",
+        residual_findings=[],
+        suggested_action="",
+    )
+    assert out["ok"] is False
+    assert "500" in out["error"]
